@@ -1,0 +1,67 @@
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { dirname, join } from "node:path"
+
+export interface MockLogin {
+  readonly account: string
+  readonly method: "subscription" | "api-key"
+  readonly expiresAt: string | null
+  readonly limited: boolean
+}
+
+export type LoginState =
+  | { readonly kind: "signed-out" }
+  | { readonly kind: "signed-in"; readonly login: MockLogin }
+  | { readonly kind: "expired"; readonly login: MockLogin }
+  | { readonly kind: "foreign"; readonly file: string }
+
+export interface AccountLocation {
+  readonly variable: string
+  readonly fallback: string
+  readonly file: string
+}
+
+const MARKER = "mockAgents"
+
+export function accountFile(location: AccountLocation, env: NodeJS.ProcessEnv): string {
+  const folder = env[location.variable] || join(env["HOME"] || homedir(), location.fallback)
+  return join(folder, location.file)
+}
+
+export function readLogin(file: string, now: Date): LoginState {
+  if (!existsSync(file)) return { kind: "signed-out" }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(file, "utf8"))
+  } catch {
+    return { kind: "foreign", file }
+  }
+  if (typeof parsed !== "object" || parsed === null || !(MARKER in parsed)) {
+    return { kind: "foreign", file }
+  }
+  const login = (parsed as Record<string, MockLogin>)[MARKER]
+  if (!login) return { kind: "foreign", file }
+  if (login.expiresAt !== null && Date.parse(login.expiresAt) <= now.getTime()) {
+    return { kind: "expired", login }
+  }
+  return { kind: "signed-in", login }
+}
+
+export function writeLogin(file: string, login: MockLogin): void {
+  const current = readLogin(file, new Date(0))
+  if (current.kind === "foreign") {
+    throw new Error(`${file} holds a login this tool did not write; refusing to replace it`)
+  }
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  writeFileSync(file, `${JSON.stringify({ [MARKER]: login }, null, 2)}\n`, { mode: 0o600 })
+}
+
+export function removeLogin(file: string): boolean {
+  const current = readLogin(file, new Date(0))
+  if (current.kind === "foreign") {
+    throw new Error(`${file} holds a login this tool did not write; refusing to remove it`)
+  }
+  if (current.kind === "signed-out") return false
+  rmSync(file)
+  return true
+}

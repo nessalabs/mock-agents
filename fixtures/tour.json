@@ -1,0 +1,37 @@
+{
+  "turns": [
+    {
+      "when": "plan",
+      "steps": [
+        { "do": "thought", "chunks": ["Looking at the folder first."] },
+        {
+          "do": "plan",
+          "entries": [
+            { "content": "List the files", "status": "completed", "priority": "medium" },
+            { "content": "Write a summary", "status": "in_progress", "priority": "medium" }
+          ]
+        },
+        { "do": "run", "script": "ls", "title": "List files" },
+        { "do": "text", "chunks": ["Here is ", "what I found."], "delayMs": 40 },
+        { "do": "end" }
+      ]
+    },
+    {
+      "when": "edit",
+      "steps": [
+        {
+          "do": "permission",
+          "title": "Write NOTES.md",
+          "kind": "edit",
+          "allow": [{ "do": "edit", "path": "NOTES.md", "newText": "# Notes\n" }, { "do": "text", "chunks": ["Saved."] }],
+          "deny": [{ "do": "text", "chunks": ["Left it alone."] }]
+        },
+        { "do": "end" }
+      ]
+    },
+    { "when": "limit", "steps": [{ "do": "usage-limit" }] },
+    { "when": "expire", "steps": [{ "do": "sign-in-expired" }] },
+    { "when": "wait", "steps": [{ "do": "text", "chunks": ["Working..."] }, { "do": "wait-cancel" }] },
+    { "steps": [{ "do": "text", "chunks": ["Mock reply."] }, { "do": "end" }] }
+  ]
+}
