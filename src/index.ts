@@ -26,3 +26,8 @@ export function mockAgent(
     ],
   }
 }
+
+export * from "./fixture/script.js"
+export { createAgent } from "./fixture/create.js"
+export { mockApi } from "./fixture/model.js"
+export type { ToolCall, MemoryGrowth } from "./fixture/tools.js"

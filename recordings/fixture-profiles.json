@@ -1,0 +1,614 @@
+{
+  "claude": {
+    "options": [
+      {
+        "optionId": "allow-once",
+        "name": "Yes",
+        "kind": "allow_once"
+      },
+      {
+        "optionId": "allow-with-updates",
+        "name": "Yes, and don't ask again for Lookup commands",
+        "kind": "allow_always"
+      },
+      {
+        "optionId": "reject",
+        "name": "No",
+        "kind": "reject_once"
+      }
+    ],
+    "modes": {
+      "currentModeId": "default",
+      "availableModes": [
+        {
+          "id": "default",
+          "name": "Manual",
+          "description": "Always ask before making changes",
+          "_meta": {
+            "kind": "standard"
+          }
+        },
+        {
+          "id": "acceptEdits",
+          "name": "Accept edits",
+          "description": "Automatically accept all file edits",
+          "_meta": {
+            "kind": "standard"
+          }
+        },
+        {
+          "id": "plan",
+          "name": "Plan",
+          "description": "Create a plan before making changes",
+          "_meta": {
+            "kind": "plan"
+          }
+        },
+        {
+          "id": "auto",
+          "name": "Auto",
+          "description": "Claude handles permission decisions",
+          "_meta": {
+            "kind": "auto_review"
+          }
+        },
+        {
+          "id": "bypassPermissions",
+          "name": "Bypass permissions",
+          "description": "Accepts all permissions",
+          "_meta": {
+            "kind": "full_access"
+          }
+        }
+      ]
+    },
+    "configModes": [
+      {
+        "id": "mode",
+        "name": "Mode",
+        "description": "Session permission mode",
+        "category": "mode",
+        "type": "select",
+        "currentValue": "default",
+        "options": [
+          {
+            "value": "default",
+            "name": "Manual",
+            "description": "Always ask before making changes",
+            "_meta": {
+              "kind": "standard"
+            }
+          },
+          {
+            "value": "acceptEdits",
+            "name": "Accept edits",
+            "description": "Automatically accept all file edits",
+            "_meta": {
+              "kind": "standard"
+            }
+          },
+          {
+            "value": "plan",
+            "name": "Plan",
+            "description": "Create a plan before making changes",
+            "_meta": {
+              "kind": "plan"
+            }
+          },
+          {
+            "value": "auto",
+            "name": "Auto",
+            "description": "Claude handles permission decisions",
+            "_meta": {
+              "kind": "auto_review"
+            }
+          },
+          {
+            "value": "bypassPermissions",
+            "name": "Bypass permissions",
+            "description": "Accepts all permissions",
+            "_meta": {
+              "kind": "full_access"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "codex": {
+    "options": [
+      {
+        "optionId": "allow_once",
+        "name": "Allow",
+        "kind": "allow_once",
+        "_meta": {
+          "permission": {
+            "version": 1,
+            "description": "Run the tool and continue."
+          }
+        }
+      },
+      {
+        "optionId": "allow_session",
+        "name": "Allow for this session",
+        "kind": "allow_always",
+        "_meta": {
+          "permission": {
+            "version": 1,
+            "description": "Run the tool and remember this choice for this session."
+          }
+        }
+      },
+      {
+        "optionId": "allow_always",
+        "name": "Always allow",
+        "kind": "allow_always",
+        "_meta": {
+          "permission": {
+            "version": 1,
+            "description": "Run the tool and remember this choice for future tool calls."
+          }
+        }
+      },
+      {
+        "optionId": "cancel",
+        "name": "Cancel",
+        "kind": "reject_once",
+        "_meta": {
+          "permission": {
+            "version": 1,
+            "description": "Cancel this tool call"
+          }
+        }
+      }
+    ],
+    "modes": {
+      "availableModes": [
+        {
+          "id": "read-only",
+          "name": "Ask for approval",
+          "description": "Always ask to edit external files and use the internet",
+          "_meta": {
+            "kind": "standard"
+          }
+        },
+        {
+          "id": "agent",
+          "name": "Approve for me",
+          "description": "Only ask for actions detected as potentially unsafe",
+          "_meta": {
+            "kind": "auto_review"
+          }
+        },
+        {
+          "id": "agent-full-access",
+          "name": "Full access",
+          "description": "Unrestricted access to the internet and any file on your computer",
+          "_meta": {
+            "kind": "full_access"
+          }
+        }
+      ],
+      "currentModeId": "agent"
+    },
+    "configModes": [
+      {
+        "id": "mode",
+        "name": "Mode",
+        "description": "Approval and sandboxing preset for the session",
+        "category": "mode",
+        "type": "select",
+        "currentValue": "agent",
+        "options": [
+          {
+            "value": "read-only",
+            "name": "Ask for approval",
+            "description": "Always ask to edit external files and use the internet",
+            "_meta": {
+              "kind": "standard"
+            }
+          },
+          {
+            "value": "agent",
+            "name": "Approve for me",
+            "description": "Only ask for actions detected as potentially unsafe",
+            "_meta": {
+              "kind": "auto_review"
+            }
+          },
+          {
+            "value": "agent-full-access",
+            "name": "Full access",
+            "description": "Unrestricted access to the internet and any file on your computer",
+            "_meta": {
+              "kind": "full_access"
+            }
+          }
+        ]
+      }
+    ],
+    "commandOptions": [
+      {
+        "optionId": "allow_once",
+        "name": "Yes, proceed",
+        "kind": "allow_once"
+      },
+      {
+        "optionId": "accept_execpolicy_amendment",
+        "name": "Yes, and don't ask again for commands that start with `printf proof > note.txt`",
+        "kind": "allow_always"
+      },
+      {
+        "optionId": "cancel",
+        "name": "No, and tell Codex what to do differently",
+        "kind": "reject_once"
+      }
+    ]
+  },
+  "opencode": {
+    "options": [
+      {
+        "optionId": "once",
+        "kind": "allow_once",
+        "name": "Allow once"
+      },
+      {
+        "optionId": "always",
+        "kind": "allow_always",
+        "name": "Always allow"
+      },
+      {
+        "optionId": "reject",
+        "kind": "reject_once",
+        "name": "Reject"
+      }
+    ],
+    "configModes": [
+      {
+        "id": "mode",
+        "name": "Session Mode",
+        "category": "mode",
+        "type": "select",
+        "currentValue": "build",
+        "options": [
+          {
+            "value": "build",
+            "name": "build",
+            "description": "The default agent. Executes tools based on configured permissions."
+          },
+          {
+            "value": "plan",
+            "name": "plan",
+            "description": "Plan mode. Disallows all edit tools."
+          }
+        ]
+      }
+    ]
+  },
+  "kiro": {
+    "options": [
+      {
+        "optionId": "accept",
+        "name": "Allow",
+        "kind": "allow_once"
+      },
+      {
+        "optionId": "always-accept",
+        "name": "Always allow",
+        "kind": "allow_always"
+      },
+      {
+        "optionId": "reject",
+        "name": "Deny",
+        "kind": "reject_once"
+      },
+      {
+        "optionId": "always-reject",
+        "name": "Always deny",
+        "kind": "reject_always"
+      }
+    ],
+    "modes": {
+      "availableModes": [
+        {
+          "id": "vibe",
+          "name": "Default",
+          "description": "General coding assistance",
+          "_meta": {
+            "kiro": {
+              "source": "bundled",
+              "resource": {
+                "resourceType": "agent",
+                "source": {
+                  "origin": "bundled"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "spec",
+          "name": "Spec",
+          "description": "Structured feature development",
+          "_meta": {
+            "kiro": {
+              "source": "bundled",
+              "resource": {
+                "resourceType": "agent",
+                "source": {
+                  "origin": "bundled"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "quick-spec",
+          "name": "Quick Spec",
+          "description": "Fast spec workflow: clarify, then auto-generate requirements, design, and tasks",
+          "_meta": {
+            "kiro": {
+              "source": "bundled",
+              "resource": {
+                "resourceType": "agent",
+                "source": {
+                  "origin": "bundled"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "bug-fix",
+          "name": "Bug Fix",
+          "description": "Structured bug-fix workflow: investigate, diagnose, and resolve bugs",
+          "_meta": {
+            "kiro": {
+              "source": "bundled",
+              "resource": {
+                "resourceType": "agent",
+                "source": {
+                  "origin": "bundled"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "plan",
+          "name": "Plan",
+          "description": "Plan-only mode that helps break ideas down into an implementation plan without making any changes",
+          "_meta": {
+            "kiro": {
+              "welcomeMessage": "Transform any idea into fully working code. What do you want to build today?",
+              "source": "bundled",
+              "resource": {
+                "resourceType": "agent",
+                "source": {
+                  "origin": "bundled"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "autonomous",
+          "name": "Autonomous",
+          "description": "Autonomous agent execution",
+          "_meta": {
+            "kiro": {
+              "source": "bundled",
+              "resource": {
+                "resourceType": "agent",
+                "source": {
+                  "origin": "bundled"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "semantic_reviewer",
+          "name": "semantic_reviewer",
+          "description": "Behavioral, narrative code review of a local or PR diff. Writes a review document and a verdict.",
+          "_meta": {
+            "kiro": {
+              "source": "bundled",
+              "resource": {
+                "resourceType": "agent",
+                "source": {
+                  "origin": "bundled"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "currentModeId": "vibe"
+    },
+    "configModes": [
+      {
+        "type": "select",
+        "id": "mode",
+        "name": "Mode",
+        "category": "mode",
+        "currentValue": "vibe",
+        "options": [
+          {
+            "value": "vibe",
+            "name": "Default",
+            "description": "General coding assistance",
+            "_meta": {
+              "kiro": {
+                "source": "bundled",
+                "resource": {
+                  "resourceType": "agent",
+                  "source": {
+                    "origin": "bundled"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "value": "spec",
+            "name": "Spec",
+            "description": "Structured feature development",
+            "_meta": {
+              "kiro": {
+                "source": "bundled",
+                "resource": {
+                  "resourceType": "agent",
+                  "source": {
+                    "origin": "bundled"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "value": "quick-spec",
+            "name": "Quick Spec",
+            "description": "Fast spec workflow: clarify, then auto-generate requirements, design, and tasks",
+            "_meta": {
+              "kiro": {
+                "source": "bundled",
+                "resource": {
+                  "resourceType": "agent",
+                  "source": {
+                    "origin": "bundled"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "value": "bug-fix",
+            "name": "Bug Fix",
+            "description": "Structured bug-fix workflow: investigate, diagnose, and resolve bugs",
+            "_meta": {
+              "kiro": {
+                "source": "bundled",
+                "resource": {
+                  "resourceType": "agent",
+                  "source": {
+                    "origin": "bundled"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "value": "plan",
+            "name": "Plan",
+            "description": "Plan-only mode that helps break ideas down into an implementation plan without making any changes",
+            "_meta": {
+              "kiro": {
+                "welcomeMessage": "Transform any idea into fully working code. What do you want to build today?",
+                "source": "bundled",
+                "resource": {
+                  "resourceType": "agent",
+                  "source": {
+                    "origin": "bundled"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "value": "autonomous",
+            "name": "Autonomous",
+            "description": "Autonomous agent execution",
+            "_meta": {
+              "kiro": {
+                "source": "bundled",
+                "resource": {
+                  "resourceType": "agent",
+                  "source": {
+                    "origin": "bundled"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "value": "semantic_reviewer",
+            "name": "semantic_reviewer",
+            "description": "Behavioral, narrative code review of a local or PR diff. Writes a review document and a verdict.",
+            "_meta": {
+              "kiro": {
+                "source": "bundled",
+                "resource": {
+                  "resourceType": "agent",
+                  "source": {
+                    "origin": "bundled"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "antigravity": {
+    "options": [
+      {
+        "optionId": "allow",
+        "name": "Allow",
+        "kind": "allow_once"
+      },
+      {
+        "optionId": "deny",
+        "name": "Deny",
+        "kind": "reject_once"
+      }
+    ],
+    "modes": {
+      "currentModeId": "default",
+      "availableModes": [
+        {
+          "id": "default",
+          "name": "Default",
+          "description": "Ask before edits and commands, per your permission settings."
+        },
+        {
+          "id": "accept-edits",
+          "name": "Accept edits",
+          "description": "Approve file edits in the workspace without asking."
+        },
+        {
+          "id": "plan",
+          "name": "Plan",
+          "description": "Plan carefully before executing a task."
+        }
+      ]
+    },
+    "configModes": [
+      {
+        "id": "mode",
+        "name": "Mode",
+        "category": "mode",
+        "type": "select",
+        "currentValue": "default",
+        "options": [
+          {
+            "value": "default",
+            "name": "Default",
+            "description": "Ask before edits and commands, per your permission settings."
+          },
+          {
+            "value": "accept-edits",
+            "name": "Accept edits",
+            "description": "Approve file edits in the workspace without asking."
+          },
+          {
+            "value": "plan",
+            "name": "Plan",
+            "description": "Plan carefully before executing a task."
+          }
+        ]
+      }
+    ]
+  }
+}

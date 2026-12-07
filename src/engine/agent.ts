@@ -5,7 +5,7 @@ import { accountFile, readLogin, removeLogin, type LoginState } from "../account
 import { type Scenario, type Step, parseScenario, turnFor } from "../fixtures/scenario.js"
 import { AUTH_REQUIRED, type ErrorFrame, type Profile } from "../profiles/profile.js"
 import { type Json, type JsonObject, Peer, RpcError } from "./jsonrpc.js"
-import { mcpServers } from "./mcp.js"
+import { mcpServers, type McpServer } from "./mcp.js"
 import {
   type Answer,
   type CommandResult,
@@ -21,9 +21,12 @@ import {
 
 export interface AgentOptions {
   readonly profile: Profile
+  readonly fixtureServer?: McpServer
+  readonly fixture?: Pick<TurnHost, "reserve" | "fixtureTool">
   readonly scenario: Scenario
   readonly control?: string
   readonly assumeSignedIn?: boolean
+  readonly accountMethod?: "subscription" | "api-key"
   readonly env: NodeJS.ProcessEnv
   readonly exit: (code: number) => void
 }
@@ -50,7 +53,7 @@ export class AgentContext {
     if (this.options.assumeSignedIn) {
       return {
         kind: "signed-in",
-        login: { account: "mock@example.com", method: "subscription", expiresAt: null, limited: false },
+        login: { account: "mock@example.com", method: this.options.accountMethod ?? "subscription", expiresAt: null, limited: false },
       }
     }
     const location = this.profile.account
@@ -256,7 +259,7 @@ class AcpWire implements TurnWire {
       case "auth-required":
         return AUTH_REQUIRED
       case "fail":
-        return { code: -32603, message: failure.message }
+        return { code: -32603, message: failure.message, ...failure.rpc }
     }
   }
 
@@ -356,11 +359,15 @@ export class MockAgent {
     const host: TurnHost = {
       queue: this.profile.promptQueue,
       steps: (text) => this.context.steps(text),
+      ...this.options.fixture,
       loginFailure: () => this.context.loginFailure(),
       fullAccess: (session) => this.profile.fullAccessMode !== null && session.mode === this.profile.fullAccessMode,
       exit: (code) => this.options.exit(code),
     }
-    const live: Live = { session: new MockSession(id, cwd, mcpServers(params["mcpServers"] ?? []), host, wire), wire }
+    const servers = mcpServers(params["mcpServers"] ?? [])
+    const fixtureServer = this.options.fixtureServer
+    if (fixtureServer && !servers.some(server => server.name === fixtureServer.name)) servers.push(fixtureServer)
+    const live: Live = { session: new MockSession(id, cwd, servers, host, wire), wire }
     this.sessions.set(id, live)
     return live
   }
