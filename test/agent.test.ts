@@ -6,6 +6,7 @@ import { test } from "node:test"
 import type { JsonObject } from "../src/engine/jsonrpc.js"
 import { RpcError } from "../src/engine/jsonrpc.js"
 import { Client, Wire, command, fixture, folder, scenarioFile } from "./client.js"
+import { legacySseServer, streamableServer } from "./http-mcp.js"
 
 function signedIn(agent: "claude" | "codex", extra: string[] = []): NodeJS.ProcessEnv {
   const home = folder(`${agent}-home`)
@@ -359,4 +360,67 @@ test("login refuses a login path that is a link, even a dangling one", () => {
   const result = command("claude", ["auth", "login"], { CLAUDE_CONFIG_DIR: home })
   assert.equal(result.code, 2)
   assert.equal(existsSync(target), false)
+})
+
+async function webTurn(server: JsonObject): Promise<{ client: Client; sessionId: string }> {
+  const client = new Client("claude", ["--scenario", scenarioFile({
+    turns: [{ steps: [{ do: "tool", title: "Web", call: { server: "web", tool: "fetch", arguments: { page: 1 } } }, { do: "end" }] }],
+  }), "--assume-signed-in"], {})
+  await client.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
+  const opened = (await client.call("session/new", { cwd: folder("cwd"), mcpServers: [server] })) as JsonObject
+  return { client, sessionId: String(opened["sessionId"]) }
+}
+
+function lastToolUpdate(client: Client): JsonObject {
+  return client.updates.at(-1)?.["update"] as JsonObject
+}
+
+for (const stream of [false, true]) {
+  test(`a tool step calls a streamable HTTP MCP server (${stream ? "event stream" : "JSON"} answers) with its headers`, async () => {
+    const server = await streamableServer({ stream })
+    const { client, sessionId } = await webTurn({ type: "http", name: "web", url: server.url, headers: [{ name: "authorization", value: "Bearer test" }] })
+    const result = (await client.prompt(sessionId, "go")) as JsonObject
+    assert.equal(result["stopReason"], "end_turn")
+    const last = lastToolUpdate(client)
+    assert.equal(last["status"], "completed")
+    assert.match(JSON.stringify(last["content"]), /web \{\\"page\\":1\}/)
+    assert.deepEqual(server.seen.slice(0, 3).map((entry) => entry.method), ["initialize", "notifications/initialized", "tools/call"])
+    assert.equal(server.seen[2]?.headers["authorization"], "Bearer test")
+    assert.equal(server.seen[2]?.headers["mcp-session-id"], "session-1")
+    await client.stop()
+    assert.equal(server.seen.at(-1)?.method, "DELETE")
+    await server.close()
+  })
+}
+
+test("a tool step calls a legacy SSE MCP server through the endpoint it announces", async () => {
+  const server = await legacySseServer()
+  const { client, sessionId } = await webTurn({ type: "sse", name: "web", url: server.url, headers: [] })
+  await client.prompt(sessionId, "go")
+  const last = lastToolUpdate(client)
+  assert.equal(last["status"], "completed")
+  assert.match(JSON.stringify(last["content"]), /web \{\\"page\\":1\}/)
+  assert.deepEqual(server.seen.map((entry) => entry.method), ["GET", "initialize", "notifications/initialized", "tools/call"])
+  await client.stop()
+  await server.close()
+})
+
+test("a cancel during an unanswered HTTP MCP call ends the turn as cancelled", async () => {
+  const server = await streamableServer({ silentTools: true })
+  const { client, sessionId } = await webTurn({ type: "http", name: "web", url: server.url, headers: [] })
+  const turn = client.prompt(sessionId, "go")
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  client.peer.notify("session/cancel", { sessionId })
+  assert.deepEqual(await turn, { stopReason: "cancelled" })
+  await client.stop()
+  await server.close()
+})
+
+test("an HTTP MCP server that cannot be reached fails the tool call", async () => {
+  const server = await streamableServer()
+  await server.close()
+  const { client, sessionId } = await webTurn({ type: "http", name: "web", url: server.url, headers: [] })
+  assert.equal(((await client.prompt(sessionId, "go")) as JsonObject)["stopReason"], "end_turn")
+  assert.equal(lastToolUpdate(client)["status"], "failed")
+  await client.stop()
 })

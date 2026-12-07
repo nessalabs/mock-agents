@@ -75,7 +75,7 @@ contains its `when`; one turn without `when` answers every other prompt.
 | `text` | `agent_message_chunk` per chunk, one message id; `delayMs` waits between chunks, not before the first |
 | `thought` | `agent_thought_chunk` per chunk |
 | `plan` | a `plan` update with `entries` |
-| `tool` | a tool call, `in_progress`, then `completed` (or `status`); with `call: { server, tool, arguments }` it really calls that stdio MCP server from the session's `mcpServers` |
+| `tool` | a tool call, `in_progress`, then `completed` (or `status`); with `call: { server, tool, arguments }` it really calls that MCP server from the session's `mcpServers` (stdio, streamable `http` or legacy `sse`) |
 | `permission` | announces a call and sends `session/request_permission`; runs `allow`, `deny` or `cancelled` steps by the answer; asks nothing in the agent's full-access mode |
 | `edit` | writes `newText` to `path` inside the session folder and reports a diff |
 | `run` | runs `script` with `/bin/sh` in the session folder as an `execute` tool call |
@@ -91,8 +91,11 @@ A scenario is checked when it loads: an unknown step or field, or a field
 of the wrong type, stops the process before it serves anything. A bad
 `next-turn.json` fails only the prompt that reads it, with `-32603`.
 
-Tool `call` steps reach stdio MCP servers only. A server that cannot start
-fails that tool call; a cancel stops a call that is still waiting.
+Tool `call` steps reach the session's MCP servers over stdio, streamable HTTP
+(JSON or event-stream answers, `Mcp-Session-Id` kept, `DELETE` on close) and
+legacy SSE (the `endpoint` event names where to post), with the headers the
+client gave. A server that cannot start or be reached fails that tool call; a
+cancel stops a call that is still waiting.
 
 ## Control folder
 

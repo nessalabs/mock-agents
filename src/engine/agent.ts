@@ -6,7 +6,7 @@ import { accountFile, readLogin, type LoginState } from "../accounts/store.js"
 import { type Scenario, type Step, parseScenario, turnFor } from "../fixtures/scenario.js"
 import { AUTH_REQUIRED, type ErrorFrame, type Profile } from "../profiles/profile.js"
 import { type Json, type JsonObject, Peer, RpcError } from "./jsonrpc.js"
-import { McpClients, stdioServers } from "./mcp.js"
+import { McpClients, mcpServers } from "./mcp.js"
 import {
   type Effect,
   type Outcome,
@@ -166,7 +166,7 @@ export class MockAgent {
       state: initialSession,
       id,
       cwd,
-      mcp: new McpClients(stdioServers(params["mcpServers"] ?? [])),
+      mcp: new McpClients(mcpServers(params["mcpServers"] ?? [])),
       mode: null,
       config: new Map(),
       prompts: new Map(),
