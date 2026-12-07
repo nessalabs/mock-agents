@@ -1,0 +1,144 @@
+import { parseArgs } from "node:util"
+import { accountFile, readLogin, removeLogin, writeLogin } from "../accounts/store.js"
+import { serve } from "../engine/agent.js"
+import { DEFAULT_SCENARIO, loadScenario } from "../fixtures/scenario.js"
+import { profileFor } from "../profiles/index.js"
+import type { Profile } from "../profiles/profile.js"
+
+interface Io {
+  readonly out: (line: string) => void
+  readonly err: (line: string) => void
+  readonly env: NodeJS.ProcessEnv
+}
+
+const defaultIo: Io = {
+  out: (line) => process.stdout.write(`${line}\n`),
+  err: (line) => process.stderr.write(`${line}\n`),
+  env: process.env,
+}
+
+function usage(profile: Profile): string {
+  const login = profile.agent === "codex" ? "login [status] | logout" : profile.account ? "auth status|login|logout" : ""
+  return [
+    `usage: ${profile.command} acp [--scenario <file>] [--control <dir>] [--assume-signed-in]`,
+    ...(login ? [`       ${profile.command} ${login} [--account <name>] [--expires-in <seconds>] [--limited] [--api-key]`] : []),
+    `       ${profile.command} --version`,
+  ].join("\n")
+}
+
+function loginCommand(profile: Profile, args: string[], io: Io): number {
+  const location = profile.account
+  if (!location) {
+    io.err(`${profile.command} signs in with an API key only`)
+    return 2
+  }
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      account: { type: "string", default: "mock@example.com" },
+      "expires-in": { type: "string" },
+      limited: { type: "boolean", default: false },
+      "api-key": { type: "boolean", default: false },
+      json: { type: "boolean", default: false },
+    },
+  })
+  const action = positionals[0] ?? "login"
+  const file = accountFile(location, io.env)
+  if (action === "status") {
+    const state = readLogin(file, new Date())
+    if (profile.agent === "codex") {
+      if (state.kind === "signed-in") {
+        io.err(state.login.method === "api-key" ? "Logged in using an API key" : "Logged in using ChatGPT")
+        return 0
+      }
+      io.err("Not logged in")
+      return 1
+    }
+    const loggedIn = state.kind === "signed-in"
+    const login = state.kind === "signed-in" || state.kind === "expired" ? state.login : null
+    io.out(
+      JSON.stringify(
+        {
+          loggedIn,
+          authMethod: login ? (login.method === "api-key" ? "api_key" : "claude.ai") : "none",
+          apiProvider: "firstParty",
+          ...(login ? { email: login.account } : {}),
+          ...(login?.expiresAt ? { loginExpiresAt: login.expiresAt } : {}),
+        },
+        null,
+        2,
+      ),
+    )
+    return loggedIn ? 0 : 1
+  }
+  if (action === "logout") {
+    const removed = removeLogin(file)
+    io.err(removed ? "Successfully logged out" : "Not logged in")
+    return 0
+  }
+  if (action === "login") {
+    const seconds = values["expires-in"] === undefined ? null : Number(values["expires-in"])
+    if (seconds !== null && !Number.isFinite(seconds)) {
+      io.err("--expires-in takes a number of seconds")
+      return 2
+    }
+    writeLogin(file, {
+      account: values.account ?? "mock@example.com",
+      method: values["api-key"] ? "api-key" : "subscription",
+      expiresAt: seconds === null ? null : new Date(Date.now() + seconds * 1000).toISOString(),
+      limited: values.limited ?? false,
+    })
+    io.err(`Logged in as ${values.account} (mock)`)
+    return 0
+  }
+  io.err(usage(profile))
+  return 2
+}
+
+export function main(agent: string, argv: string[], io: Io = defaultIo): number | "serving" {
+  const profile = profileFor(agent)
+  const [command, ...rest] = argv
+  if (command === "--version" || command === "-v") {
+    io.out(`${profile.command} ${profile.adapter.version} (mock of ${profile.adapter.name})`)
+    return 0
+  }
+  if (command === "--help" || command === "-h") {
+    io.out(usage(profile))
+    return 0
+  }
+  if (command === "auth" && profile.agent !== "codex") return loginCommand(profile, rest, io)
+  if (command === "login" && profile.agent === "codex") return loginCommand(profile, rest[0] === "status" ? rest : ["login", ...rest], io)
+  if (command === "logout" && profile.agent === "codex") return loginCommand(profile, ["logout", ...rest], io)
+  if (command === "acp" || command === undefined) {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        scenario: { type: "string" },
+        control: { type: "string" },
+        "assume-signed-in": { type: "boolean", default: false },
+      },
+    })
+    serve({
+      profile,
+      assumeSignedIn: values["assume-signed-in"] ?? false,
+      scenario: values.scenario ? loadScenario(values.scenario) : DEFAULT_SCENARIO,
+      ...(values.control ? { control: values.control } : {}),
+      env: io.env,
+      exit: (code) => process.exit(code),
+    })
+    return "serving"
+  }
+  io.err(usage(profile))
+  return 2
+}
+
+export function run(agent: string): void {
+  try {
+    const code = main(agent, process.argv.slice(2))
+    if (code !== "serving") process.exitCode = code
+  } catch (caught) {
+    process.stderr.write(`${caught instanceof Error ? caught.message : String(caught)}\n`)
+    process.exitCode = 2
+  }
+}

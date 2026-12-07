@@ -1,0 +1,52 @@
+import { readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+import type { AccountLocation, LoginState } from "../accounts/store.js"
+import type { Json, JsonObject } from "../engine/jsonrpc.js"
+
+export interface ErrorFrame {
+  readonly code: number
+  readonly message: string
+  readonly data?: Json
+}
+
+export interface Profile {
+  readonly agent: string
+  readonly command: string
+  readonly adapter: { readonly name: string; readonly version: string }
+  readonly recorded: { readonly initialize: boolean; readonly sessionNew: boolean }
+  readonly account: AccountLocation | null
+  readonly promptQueueing: boolean
+  readonly sessionNewNeedsLogin: boolean
+  readonly fullAccessMode: string | null
+  initialize(): JsonObject
+  authStatus(login: LoginState): JsonObject | null
+  sessionNew(sessionId: string, cwd: string): JsonObject
+  sessionNotifications(sessionId: string): JsonObject[]
+  readonly signInExpired: ErrorFrame
+  readonly usageLimit: ErrorFrame
+}
+
+export const AUTH_REQUIRED: ErrorFrame = { code: -32000, message: "Authentication required" }
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..")
+
+export function recording(name: string): JsonObject[] {
+  return JSON.parse(readFileSync(join(root, "recordings", name), "utf8")) as JsonObject[]
+}
+
+export function resultOf(frames: JsonObject[], id: number): JsonObject {
+  const frame = frames.find((candidate) => candidate["id"] === id && "result" in candidate)
+  if (!frame) throw new Error(`recording has no result for request ${id}`)
+  return frame["result"] as JsonObject
+}
+
+export function clone<T extends Json>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
+export function replaceSessionId(value: Json, from: string, to: string): Json {
+  return JSON.parse(JSON.stringify(value).split(from).join(to)) as Json
+}
+
+export const RECORDED_SESSION = "00000000-0000-0000-0000-000000000000"

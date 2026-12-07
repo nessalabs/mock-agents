@@ -1,0 +1,135 @@
+# mock-agents
+
+Mock coding agents that behave like the real ones, for testing apps that drive
+agents over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP).
+
+Each mock is a real process with the same commands as the agent it stands in
+for. It answers the ACP handshake with frames recorded from that agent's
+adapter, reads its sign-in state from the same folder the real agent uses, and
+plays turns from a fixture file: streamed text, tool calls through real MCP
+servers, real shell commands, permission requests, file edits, cancels, and
+each agent's own error frames.
+
+This project is not affiliated with Anthropic, OpenAI, Amazon, the OpenCode
+project or Google. Agent names identify which program a mock stands in for.
+
+## Commands
+
+| Command | Stands in for | Sign-in commands | Account folder |
+| --- | --- | --- | --- |
+| `mock-claude` | `claude-agent-acp` 0.76.0 and `claude` | `auth status`, `auth login`, `auth logout` | `CLAUDE_CONFIG_DIR` (default `~/.claude`) |
+| `mock-codex` | `codex-acp` 1.12.0 and `codex` | `login`, `login status`, `logout` | `CODEX_HOME` (default `~/.codex`) |
+| `mock-opencode` | `opencode acp` 1.18.31 | none (API key) | none |
+| `mock-kiro` | `kiro-cli acp` 3.8.0 | none (API key) | none |
+
+```sh
+npm install -g @nessalabs/mock-agents
+
+CLAUDE_CONFIG_DIR=/tmp/work mock-claude auth login --account work@example.com
+CLAUDE_CONFIG_DIR=/tmp/work mock-claude auth status
+CLAUDE_CONFIG_DIR=/tmp/work mock-claude acp --scenario fixtures/tour.json
+```
+
+`acp` serves ACP on stdin and stdout. Its options:
+
+- `--scenario <file>`: the turns to play (default: one reply, "Mock reply.").
+- `--control <dir>`: a folder whose files change behaviour while the process
+  runs (see below).
+- `--assume-signed-in`: skip the account folder and act signed in.
+
+Login options: `--account <name>`, `--expires-in <seconds>` (negative for an
+already expired login, written `--expires-in=-1`), `--limited` (every turn hits
+the usage limit), `--api-key`. A mock never replaces or removes a login file it
+did not write.
+
+## Fidelity
+
+| Agent | `initialize` | `session/new` | Errors |
+| --- | --- | --- | --- |
+| Claude | recorded | recorded | expired login: `-32603` with `errorKind: "authentication_failed"`; usage limit: `-32603` |
+| Codex | recorded | approximate (needs a signed-in recording) | signed out: `-32000`; expired: `-32603` with `codexErrorInfo: "unauthorized"`; limit: `codexErrorInfo: "usageLimitExceeded"` |
+| OpenCode, Kiro | approximate | approximate | `-32000` |
+
+Recordings live in `recordings/`, cleaned of session ids and local paths.
+
+## Scenarios
+
+A scenario is a list of turns. A turn answers the first prompt whose text
+contains its `when`; one turn without `when` answers every other prompt.
+
+```json
+{
+  "turns": [
+    { "when": "edit", "steps": [
+      { "do": "permission", "title": "Write NOTES.md", "kind": "edit",
+        "allow": [{ "do": "edit", "path": "NOTES.md", "newText": "# Notes\n" }],
+        "deny": [{ "do": "text", "chunks": ["Left it alone."] }] },
+      { "do": "end" } ] },
+    { "steps": [{ "do": "text", "chunks": ["Mock reply."] }, { "do": "end" }] }
+  ]
+}
+```
+
+| Step | What it does |
+| --- | --- |
+| `text` | `agent_message_chunk` per chunk, one message id; `delayMs` waits between chunks, not before the first |
+| `thought` | `agent_thought_chunk` per chunk |
+| `plan` | a `plan` update with `entries` |
+| `tool` | a tool call, `in_progress`, then `completed` (or `status`); with `call: { server, tool, arguments }` it really calls that stdio MCP server from the session's `mcpServers` |
+| `permission` | announces a call and sends `session/request_permission`; runs `allow`, `deny` or `cancelled` steps by the answer; asks nothing in the agent's full-access mode |
+| `edit` | writes `newText` to `path` inside the session folder and reports a diff |
+| `run` | runs `script` with `/bin/sh` in the session folder as an `execute` tool call |
+| `pause` | waits `ms`, or stops at a cancel |
+| `wait-cancel` | waits for `session/cancel` |
+| `fail` | fails the prompt with `-32603` and `message` |
+| `usage-limit`, `auth-required`, `sign-in-expired` | fails the prompt with the agent's own frame |
+| `end` | ends the turn (`stopReason`, `usage`) |
+| `crash` | exits the process with `code` |
+| `hang` | never answers until cancelled |
+
+A scenario is checked when it loads: an unknown step or field, or a field
+of the wrong type, stops the process before it serves anything. A bad
+`next-turn.json` fails only the prompt that reads it, with `-32603`.
+
+Tool `call` steps reach stdio MCP servers only. A server that cannot start
+fails that tool call; a cancel stops a call that is still waiting.
+
+## Control folder
+
+With `--control <dir>`:
+
+- `session-new`: while it exists, `session/new` answers `-32000`
+  Authentication required.
+- `session-resume`: while it exists, `session/resume` fails with `-32603`.
+- `model`: while it exists, setting the `model` config option fails.
+- `next-turn.json`: one turn (`{ "steps": [...] }`) the next prompt plays
+  instead of the scenario; the file is removed when it is used.
+
+## Using it from code
+
+```ts
+import { mockAgent } from "@nessalabs/mock-agents"
+
+const { command, args } = mockAgent("claude", { scenario: "turns.json", assumeSignedIn: true })
+```
+
+Point an ACP client at `command` and `args` in place of the real agent. In
+Nessa that is the agent's runtime override in `config.json`:
+
+```json
+{ "agents": { "runtimes": { "claude": {
+  "command": "/usr/local/bin/mock-claude", "args": ["acp", "--scenario", "/path/turns.json"],
+  "model": "default", "toolsEnabled": true } } } }
+```
+
+## How it works
+
+Every session's state belongs to one reducer, documented with its rules and
+checks in [docs/session-state.md](docs/session-state.md).
+
+## Development
+
+```sh
+npm ci
+npm test
+```
