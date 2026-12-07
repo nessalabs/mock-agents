@@ -3,6 +3,7 @@ import { accountFile, readLogin, removeLogin, writeLogin } from "../accounts/sto
 import { serve } from "../engine/agent.js"
 import { DEFAULT_SCENARIO, loadScenario } from "../fixtures/scenario.js"
 import { profileFor } from "../profiles/index.js"
+import { usageReport } from "../profiles/antigravity.js"
 import type { Profile } from "../profiles/profile.js"
 
 interface Io {
@@ -18,10 +19,18 @@ const defaultIo: Io = {
 }
 
 function usage(profile: Profile): string {
-  const login = profile.agent === "codex" ? "login [status] | logout" : profile.account ? "auth status|login|logout" : ""
+  const login =
+    profile.agent === "codex"
+      ? "login [status] | logout"
+      : profile.agent === "antigravity"
+        ? "acp --login"
+        : profile.account
+          ? "auth status|login|logout"
+          : ""
   return [
     `usage: ${profile.command} acp [--scenario <file>] [--control <dir>] [--assume-signed-in]`,
     ...(login ? [`       ${profile.command} ${login} [--account <name>] [--expires-in <seconds>] [--limited] [--api-key]`] : []),
+    ...(profile.agent === "antigravity" ? [`       ${profile.command} -p "/usage" --output-format json`] : []),
     `       ${profile.command} --version`,
   ].join("\n")
 }
@@ -96,6 +105,26 @@ function loginCommand(profile: Profile, args: string[], io: Io): number {
   return 2
 }
 
+function usageCommand(profile: Profile, args: string[], io: Io): number {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { "output-format": { type: "string", default: "text" } },
+  })
+  if (positionals[0] !== "/usage" || values["output-format"] !== "json") {
+    io.err(usage(profile))
+    return 2
+  }
+  const location = profile.account
+  const state = location ? readLogin(accountFile(location, io.env), new Date()) : { kind: "signed-out" as const }
+  if (state.kind !== "signed-in") {
+    io.err("Authentication required. Run `agy acp --login` to sign in.")
+    return 1
+  }
+  io.out(JSON.stringify(usageReport(state.login.limited, new Date()), null, 2))
+  return 0
+}
+
 export function main(agent: string, argv: string[], io: Io = defaultIo): number | "serving" {
   const profile = profileFor(agent)
   const [command, ...rest] = argv
@@ -110,6 +139,10 @@ export function main(agent: string, argv: string[], io: Io = defaultIo): number 
   if (command === "auth" && profile.agent !== "codex") return loginCommand(profile, rest, io)
   if (command === "login" && profile.agent === "codex") return loginCommand(profile, rest[0] === "status" ? rest : ["login", ...rest], io)
   if (command === "logout" && profile.agent === "codex") return loginCommand(profile, ["logout", ...rest], io)
+  if (profile.agent === "antigravity" && command === "acp" && rest.includes("--login")) {
+    return loginCommand(profile, ["login", ...rest.filter((arg) => arg !== "--login")], io)
+  }
+  if (profile.agent === "antigravity" && command === "-p") return usageCommand(profile, rest, io)
   if (command === "acp" || command === undefined) {
     const { values } = parseArgs({
       args: rest,

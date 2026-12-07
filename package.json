@@ -9,7 +9,8 @@
     "mock-claude": "dist/src/cli/mock-claude.js",
     "mock-codex": "dist/src/cli/mock-codex.js",
     "mock-opencode": "dist/src/cli/mock-opencode.js",
-    "mock-kiro": "dist/src/cli/mock-kiro.js"
+    "mock-kiro": "dist/src/cli/mock-kiro.js",
+    "mock-agy": "dist/src/cli/mock-agy.js"
   },
   "exports": { ".": "./dist/src/index.js" },
   "files": ["dist/src", "recordings", "fixtures", "README.md", "LICENSE"],

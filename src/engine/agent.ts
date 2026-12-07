@@ -2,7 +2,7 @@ import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, relative } from "node:path"
-import { accountFile, readLogin, type LoginState } from "../accounts/store.js"
+import { accountFile, readLogin, removeLogin, type LoginState } from "../accounts/store.js"
 import { type Scenario, type Step, parseScenario, turnFor } from "../fixtures/scenario.js"
 import { AUTH_REQUIRED, type ErrorFrame, type Profile } from "../profiles/profile.js"
 import { type Json, type JsonObject, Peer, RpcError } from "./jsonrpc.js"
@@ -112,7 +112,7 @@ export class MockAgent {
     handle("session/set_config_option", (params) => this.setConfig(params))
     handle("session/prompt", (params) => this.prompt(params))
     handle("session/close", (params) => this.close(params))
-    handle("logout", () => ({}))
+    handle("logout", () => this.logout())
     peer.onNotification("session/cancel", (params) => this.cancel(params))
     peer.onClose(() => void this.shutdown())
   }
@@ -147,6 +147,17 @@ export class MockAgent {
   private authenticate(): Json {
     if (!this.profile.account) return {}
     if (this.login().kind !== "signed-in") throw new RpcError(AUTH_REQUIRED.code, AUTH_REQUIRED.message)
+    return {}
+  }
+
+  private logout(): Json {
+    const location = this.profile.account
+    if (!location || this.options.assumeSignedIn) return {}
+    try {
+      removeLogin(accountFile(location, this.options.env))
+    } catch (caught) {
+      throw new RpcError(-32603, caught instanceof Error ? caught.message : String(caught))
+    }
     return {}
   }
 

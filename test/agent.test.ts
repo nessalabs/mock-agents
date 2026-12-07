@@ -424,3 +424,47 @@ test("an HTTP MCP server that cannot be reached fails the tool call", async () =
   assert.equal(lastToolUpdate(client)["status"], "failed")
   await client.stop()
 })
+
+test("mock-agy signs in from the terminal, shows its tier and reports usage", async () => {
+  const home = folder("agy-home")
+  const env = { HOME: home }
+  const out = new Client("antigravity", [], env)
+  const init = (await out.call("initialize", { protocolVersion: 1, clientCapabilities: {} })) as JsonObject
+  assert.deepEqual(init["agentInfo"], { name: "Antigravity ACP Server", version: "1.5.25" })
+  const terminal = (init["authMethods"] as JsonObject[]).find((method) => method["id"] === "terminal-login")
+  assert.deepEqual(terminal?.["args"], ["--login"])
+  await assert.rejects(out.call("session/new", { cwd: folder("cwd"), mcpServers: [] }), (error: RpcError) => error.code === -32000)
+  await assert.rejects(out.call("auth/status", {}), (error: RpcError) => error.code === -32601)
+  await out.stop()
+  assert.equal(command("agy", ["-p", "/usage", "--output-format", "json"], env).code, 1)
+
+  assert.equal(command("agy", ["acp", "--login", "--account", "me@example.com"], env).code, 0, "acp --login signs in")
+  const usage = command("agy", ["-p", "/usage", "--output-format", "json"], env)
+  assert.equal(usage.code, 0, usage.stderr)
+  const buckets = (JSON.parse(usage.stdout).command.data.groups as Array<{ buckets: Array<{ id: string; remaining_fraction: number }> }>).flatMap((group) => group.buckets)
+  assert.deepEqual(buckets.map((bucket) => bucket.id), ["gemini-weekly", "gemini-5h", "3p-weekly", "3p-5h"])
+  assert.ok(buckets.every((bucket) => bucket.remaining_fraction === 1))
+
+  const signedIn = new Client("antigravity", [], env)
+  await signedIn.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
+  const opened = (await signedIn.call("session/new", { cwd: folder("cwd"), mcpServers: [] })) as JsonObject
+  assert.equal(((opened["_meta"] as JsonObject)["antigravity"] as JsonObject)["tier"] !== undefined, true)
+  const ids = (opened["configOptions"] as JsonObject[]).map((option) => option["id"])
+  assert.deepEqual(ids, ["model", "thought_level", "mode"])
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.ok(signedIn.kinds().includes("usage_update"))
+  await signedIn.call("logout", {})
+  await assert.rejects(signedIn.call("session/new", { cwd: folder("cwd"), mcpServers: [] }), (error: RpcError) => error.code === -32000)
+  await signedIn.stop()
+})
+
+test("a limited mock-agy login fails a turn with its quota error and shows no quota left", async () => {
+  const env = { HOME: folder("agy-limited") }
+  assert.equal(command("agy", ["acp", "--login", "--limited"], env).code, 0)
+  const usage = JSON.parse(command("agy", ["-p", "/usage", "--output-format", "json"], env).stdout)
+  assert.equal(usage.command.data.groups[0].buckets[0].remaining_fraction, 0)
+  const client = new Client("antigravity", [], env)
+  const sessionId = await client.start(folder("cwd"))
+  await assert.rejects(client.prompt(sessionId, "hi"), (error: RpcError) => error.code === 429)
+  await client.stop()
+})

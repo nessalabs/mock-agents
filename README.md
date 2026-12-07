@@ -21,6 +21,7 @@ project or Google. Agent names identify which program a mock stands in for.
 | `mock-codex` | `codex-acp` 1.12.0 and `codex` | `login`, `login status`, `logout` | `CODEX_HOME` (default `~/.codex`) |
 | `mock-opencode` | `opencode acp` 1.18.31 | none (API key) | none |
 | `mock-kiro` | `kiro-cli acp` 3.8.0 | none (API key) | none |
+| `mock-agy` | `agy acp` 1.5.25 (Antigravity) | `acp --login`; `-p "/usage" --output-format json` reads quota; ACP `logout` signs out | `HOME` (a mock file in `~/.antigravity-mock/`; the real login is a keychain item found through `HOME`) |
 
 ```sh
 npm install -g @nessalabs/mock-agents
@@ -49,6 +50,7 @@ did not write.
 | Claude | recorded | recorded | expired login: `-32603` with `errorKind: "authentication_failed"`; usage limit: `-32603` |
 | Codex | recorded | approximate (needs a signed-in recording) | signed out: `-32000`; expired: `-32603` with `codexErrorInfo: "unauthorized"`; limit: `codexErrorInfo: "usageLimitExceeded"` |
 | OpenCode, Kiro | approximate | approximate | `-32000` |
+| Antigravity | approximate (from notes on a 1.5.25 recording) | approximate: config options `model`, `thought_level`, `mode`, tier in `_meta.antigravity.tier` | signed out: `-32000`; limit: `429` (not yet recorded); `auth/status` and `quota/read` answer `-32601` as the real one does |
 
 Recordings live in `recordings/`, cleaned of session ids and local paths.
 
