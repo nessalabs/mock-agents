@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process"
+import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, relative } from "node:path"
@@ -44,6 +44,7 @@ interface Live {
   readonly cwd: string
   readonly mcp: McpClients
   mode: string | null
+  readonly config: Map<string, string>
   readonly prompts: Map<number, { resolve: (value: Json) => void; reject: (error: RpcError) => void }>
   readonly texts: Map<number, string>
   readonly aborts: Map<number, AbortController>
@@ -167,6 +168,7 @@ export class MockAgent {
       cwd,
       mcp: new McpClients(stdioServers(params["mcpServers"] ?? [])),
       mode: null,
+      config: new Map(),
       prompts: new Map(),
       texts: new Map(),
       aborts: new Map(),
@@ -198,8 +200,26 @@ export class MockAgent {
     const id = String(params["sessionId"] ?? "")
     if (!id) throw new RpcError(-32602, "sessionId is required")
     const live = this.sessions.get(id) ?? this.open(id, params)
-    const result = this.profile.sessionNew(id, live.cwd)
+    const result = this.view(live)
     delete result["sessionId"]
+    return result
+  }
+
+  private view(live: Live): JsonObject {
+    const result = this.profile.sessionNew(live.id, live.cwd)
+    const modes = result["modes"]
+    if (live.mode !== null && typeof modes === "object" && modes !== null && !Array.isArray(modes)) {
+      result["modes"] = { ...modes, currentModeId: live.mode }
+    }
+    const options = result["configOptions"]
+    if (Array.isArray(options)) {
+      result["configOptions"] = options.map((option) => {
+        if (typeof option !== "object" || option === null || Array.isArray(option)) return option
+        const id = String(option["id"] ?? "")
+        const value = id === "mode" && live.mode !== null ? live.mode : live.config.get(id)
+        return value === undefined ? option : { ...option, currentValue: value }
+      })
+    }
     return result
   }
 
@@ -225,15 +245,8 @@ export class MockAgent {
     const value = String(params["value"] ?? "")
     if (id === "model" && this.switched("model")) throw new RpcError(-32603, "Internal error")
     if (id === "mode") live.mode = value
-    const current = this.profile.sessionNew(live.id, live.cwd)["configOptions"]
-    const options = Array.isArray(current) ? current : []
-    return {
-      configOptions: options.map((option) =>
-        typeof option === "object" && option !== null && !Array.isArray(option) && option["id"] === id
-          ? { ...option, currentValue: value }
-          : option,
-      ),
-    }
+    else live.config.set(id, value)
+    return { configOptions: this.view(live)["configOptions"] ?? [] }
   }
 
   private dispatch(live: Live, event: SessionEvent): void {
@@ -255,7 +268,7 @@ export class MockAgent {
       case "start": {
         const abort = new AbortController()
         live.aborts.set(effect.turn, abort)
-        void this.runTurn(live, effect.turn, abort.signal)
+        setImmediate(() => void this.runTurn(live, effect.turn, abort.signal))
         return
       }
       case "abort":
@@ -560,7 +573,7 @@ export class MockAgent {
 
   private edit(live: Live, turn: number, current: Extract<Step, { do: "edit" }>): void {
     const path = inside(live.cwd, current.path)
-    const oldText = current.oldText ?? (existsSync(path) ? readFileSync(path, "utf8") : null)
+    const oldText = current.oldText !== undefined ? current.oldText : (existsSync(path) ? readFileSync(path, "utf8") : null)
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, current.newText)
     this.emit(live, turn, {
@@ -591,9 +604,26 @@ export class MockAgent {
       rawInput: { command: current.script },
     })
     const result = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
-      execFile("/bin/sh", ["-c", current.script], { cwd: live.cwd, signal }, (error, stdout, stderr) => {
-        const code = error && typeof (error as { code?: unknown }).code === "number" ? Number((error as { code: number }).code) : error ? 1 : 0
-        resolve({ code, stdout: String(stdout), stderr: String(stderr) })
+      const child = spawn("/bin/sh", ["-c", current.script], { cwd: live.cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] })
+      let stdout = ""
+      let stderr = ""
+      child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()))
+      child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()))
+      const stop = (): void => {
+        if (child.pid !== undefined) {
+          try {
+            process.kill(-child.pid, "SIGKILL")
+          } catch {}
+        }
+      }
+      signal.addEventListener("abort", stop, { once: true })
+      child.on("error", (error) => {
+        signal.removeEventListener("abort", stop)
+        resolve({ code: 127, stdout, stderr: stderr + error.message })
+      })
+      child.on("close", (code) => {
+        signal.removeEventListener("abort", stop)
+        resolve({ code: code ?? 1, stdout, stderr })
       })
     })
     if (signal.aborted) throw new TurnCancelled()

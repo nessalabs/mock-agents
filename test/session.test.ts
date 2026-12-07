@@ -149,48 +149,55 @@ for (const queueing of [false, true]) {
 
 const compiled = fileURLToPath(new URL("../src/engine/session.js", import.meta.url))
 
-const CONTROLS: Array<{ name: string; from: string; to: string; queueing: boolean }> = [
+const CONTROLS: Array<{ name: string; from: string; to: string; queueing: boolean; rule: RegExp }> = [
   {
     name: "a finished turn reports end_turn although it was cancelled",
     from: 'const reason = state.cancelled ? "cancelled" : event.reason',
     to: "const reason = event.reason",
     queueing: false,
+    rule: /cancelled turn \d/,
   },
   {
     name: "a session that does not queue queues a second prompt anyway",
     from: "if (queueing)",
     to: "if (true)",
     queueing: false,
+    rule: /a session without queueing never queues/,
   },
   {
     name: "a cancel while asking leaves the ask open",
     from: 'if (phase.kind === "asking") {',
     to: "if (false) {",
     queueing: false,
+    rule: /a cancelled turn has no open ask/,
   },
   {
     name: "a close drops queued prompts without answering them",
     from: "const refusals = state.queued.map(",
     to: "const refusals = [].map(",
     queueing: true,
+    rule: /must be exactly one of current, queued or settled/,
   },
   {
     name: "a cancelled turn may still send updates",
     from: "return currentTurn(state) === turn && !state.cancelled && !state.closed",
     to: "return currentTurn(state) === turn && !state.closed",
     queueing: false,
+    rule: /a cancelled turn may not emit/,
   },
   {
     name: "a cancel of a running turn does not abort its work",
     from: 'return { state: marked, effects: [{ kind: "abort", turn: phase.turn }] }',
     to: "return { state: marked, effects: [] }",
     queueing: false,
+    rule: /marking a turn cancelled aborts its work/,
   },
   {
     name: "a stale answer resumes the turn",
     from: "if (phase.kind !== \"asking\" || phase.turn !== event.turn || phase.ask !== event.ask) {",
     to: "if (phase.kind !== \"asking\" || phase.turn !== event.turn) {",
     queueing: false,
+    rule: /a stale answer changes nothing|only the open ask's own answer resumes the turn/,
   },
 ]
 
@@ -202,7 +209,7 @@ for (const control of CONTROLS) {
     const file = join(folder, "session.mjs")
     writeFileSync(file, source.replace(control.from, control.to))
     const mutated = (await import(pathToFileURL(file).href)) as Machine
-    assert.throws(() => explore(mutated, control.queueing))
+    assert.throws(() => explore(mutated, control.queueing), { name: "AssertionError", message: control.rule })
   })
 }
 

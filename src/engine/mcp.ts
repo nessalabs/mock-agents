@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process"
 import { type Json, type JsonObject, Peer, RpcError } from "./jsonrpc.js"
 
+const STOP_GRACE_MS = 1000
+
 export interface StdioServer {
   readonly name: string
   readonly command: string
@@ -111,7 +113,12 @@ export class McpClients {
             resolve()
             return
           }
-          child.once("exit", () => resolve())
+          const force = setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS)
+          child.once("exit", () => {
+            clearTimeout(force)
+            resolve()
+          })
+          child.stdin?.end()
           child.kill()
         }),
     )

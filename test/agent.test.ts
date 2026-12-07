@@ -1,12 +1,11 @@
 import assert from "node:assert/strict"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
 import { join } from "node:path"
-import { spawn } from "node:child_process"
-import { createInterface } from "node:readline"
 import { test } from "node:test"
 import type { JsonObject } from "../src/engine/jsonrpc.js"
 import { RpcError } from "../src/engine/jsonrpc.js"
-import { Client, cli, command, fixture, folder, scenarioFile } from "./client.js"
+import { Client, Wire, command, fixture, folder, scenarioFile } from "./client.js"
 
 function signedIn(agent: "claude" | "codex", extra: string[] = []): NodeJS.ProcessEnv {
   const home = folder(`${agent}-home`)
@@ -123,6 +122,9 @@ test("a cancel ends a waiting turn as cancelled and withdraws an open permission
   await new Promise((resolve) => setTimeout(resolve, 50))
   client.peer.notify("session/cancel", { sessionId })
   assert.deepEqual(await asking, { stopReason: "cancelled" })
+  const settledAt = client.updates.length
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  assert.equal(client.updates.length, settledAt, "nothing is sent after the turn settles")
   await client.stop()
 })
 
@@ -193,7 +195,7 @@ test("a control folder refuses session/new and swaps the next turn live", async 
     .map((update) => (update["content"] as JsonObject)["text"])
   assert.deepEqual(texts, ["Swapped."])
   writeFileSync(join(control, "session-new"), "")
-  await assert.rejects(client.call("session/new", { cwd: folder("cwd"), mcpServers: [] }))
+  await assert.rejects(client.call("session/new", { cwd: folder("cwd"), mcpServers: [] }), (error: RpcError) => error.code === -32000)
   await client.stop()
 })
 
@@ -205,9 +207,10 @@ test("a scenario with an unknown step is refused before anything runs", () => {
 
 test("every shipped fixture parses", () => {
   for (const name of ["text-reply.json", "tour.json"]) {
-    const file = new URL(`../../fixtures/${name}`, import.meta.url)
-    const result = command("claude", ["acp", "--scenario", file.pathname], {})
-    assert.doesNotMatch(result.stderr, /step|turn/, `${name}: ${result.stderr}`)
+    const file = fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url))
+    const result = command("claude", ["acp", "--scenario", file, "--assume-signed-in"], {})
+    assert.equal(result.code, 0, `${name}: ${result.stderr}`)
+    assert.equal(result.stderr, "", name)
   }
 })
 
@@ -264,28 +267,96 @@ test("a malformed next-turn.json fails that prompt and the next one still runs",
 })
 
 test("a line that is not a JSON object gets Invalid Request and the agent keeps running", async () => {
-  const child = spawn(process.execPath, [cli("claude"), "acp", "--assume-signed-in"], { stdio: ["pipe", "pipe", "inherit"] })
-  const lines = createInterface({ input: child.stdout })
-  const replies: JsonObject[] = []
-  const got = (count: number) =>
-    new Promise<void>((resolve) => {
-      const check = () => (replies.length >= count ? resolve() : setTimeout(check, 10))
-      check()
-    })
-  lines.on("line", (line) => replies.push(JSON.parse(line) as JsonObject))
-  child.stdin.write("null\n")
-  child.stdin.write("42\n")
-  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } })}\n`)
-  await got(3)
-  assert.deepEqual(replies.slice(0, 2).map((reply) => (reply["error"] as JsonObject)["code"]), [-32600, -32600])
-  assert.equal(replies[2]?.["id"], 1)
-  const exited = new Promise((resolve) => child.once("exit", resolve))
-  child.stdin.end()
-  await exited
+  const wire = new Wire("claude", ["--assume-signed-in"])
+  wire.send("null")
+  wire.send("42")
+  wire.send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } })
+  await wire.until((lines) => lines.length >= 3)
+  assert.deepEqual(wire.lines.slice(0, 2).map((reply) => (reply["error"] as JsonObject)["code"]), [-32600, -32600])
+  assert.equal(wire.lines[2]?.["id"], 1)
+  await wire.stop()
 })
 
 test("a scenario field of the wrong type is refused before anything runs", () => {
   const result = command("claude", ["acp", "--scenario", scenarioFile({ turns: [{ steps: [{ do: "text", chunks: "Hello" }] }] })], {})
   assert.equal(result.code, 2)
   assert.match(result.stderr, /chunks/)
+})
+
+test("a queued turn starts only after the earlier prompt's answer is on the wire", async () => {
+  const scenario = scenarioFile({
+    turns: [
+      { when: "first", steps: [{ do: "pause", ms: 150 }, { do: "end" }] },
+      { when: "next", steps: [{ do: "text", chunks: ["second-chunk"] }, { do: "end" }] },
+    ],
+  })
+  const wire = new Wire("claude", ["--scenario", scenario, "--assume-signed-in"])
+  wire.send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } })
+  wire.send({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd: folder("cwd"), mcpServers: [] } })
+  await wire.until((lines) => lines.some((line) => line["id"] === 2))
+  const sessionId = String((wire.lines.find((line) => line["id"] === 2)?.["result"] as JsonObject)["sessionId"])
+  wire.send({ jsonrpc: "2.0", id: 3, method: "session/prompt", params: { sessionId, prompt: [{ type: "text", text: "first" }] } })
+  wire.send({ jsonrpc: "2.0", id: 4, method: "session/prompt", params: { sessionId, prompt: [{ type: "text", text: "next" }] } })
+  await wire.until((lines) => lines.some((line) => line["id"] === 4))
+  const order = wire.lines
+    .map((line) => {
+      if (line["id"] === 3 || line["id"] === 4) return `answer ${String(line["id"])}`
+      const update = (line["params"] as JsonObject | undefined)?.["update"] as JsonObject | undefined
+      return update?.["sessionUpdate"] === "agent_message_chunk" ? "chunk" : undefined
+    })
+    .filter((entry) => entry !== undefined)
+  assert.deepEqual(order, ["answer 3", "chunk", "answer 4"])
+  await wire.stop()
+})
+
+test("config choices stay set across calls and show again on resume", async () => {
+  const client = new Client("codex", ["--assume-signed-in"], {})
+  const sessionId = await client.start(folder("cwd"))
+  const current = (answer: unknown): Record<string, unknown> =>
+    Object.fromEntries(((answer as JsonObject)["configOptions"] as JsonObject[]).map((option) => [option["id"], option["currentValue"]]))
+  await client.call("session/set_mode", { sessionId, modeId: "read-only" })
+  const models = (await client.call("session/new", { cwd: folder("cwd"), mcpServers: [] })) as JsonObject
+  const options = models["configOptions"] as JsonObject[]
+  const model = options.find((option) => option["id"] === "model") as JsonObject
+  const other = (model["options"] as JsonObject[]).map((option) => option["value"]).find((value) => value !== model["currentValue"])
+  await client.call("session/set_config_option", { sessionId, configId: "model", value: other as string })
+  const second = current(await client.call("session/set_config_option", { sessionId, configId: "reasoning_effort", value: "high" }))
+  assert.deepEqual([second["mode"], second["model"], second["reasoning_effort"]], ["read-only", other, "high"])
+  const resumed = (await client.call("session/resume", { sessionId, cwd: folder("cwd"), mcpServers: [] })) as JsonObject
+  assert.equal((resumed["modes"] as JsonObject)["currentModeId"], "read-only")
+  assert.equal(current(resumed)["model"], other)
+  await client.stop()
+})
+
+test("the agent exits when its stdin closes even if an MCP server ignores SIGTERM", async () => {
+  const client = new Client("claude", ["--scenario", toolScenario("stubborn"), "--assume-signed-in"], {})
+  await client.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
+  const opened = (await client.call("session/new", {
+    cwd: folder("cwd"),
+    mcpServers: [{ name: "stubborn", command: process.execPath, args: [fixture("stubborn-mcp.mjs")], env: [] }],
+  })) as JsonObject
+  await client.prompt(String(opened["sessionId"]), "call")
+  const exited = new Promise((resolve) => client.child.once("exit", resolve))
+  client.child.stdin?.end()
+  await Promise.race([exited, new Promise((_, reject) => setTimeout(() => reject(new Error("agent still running")), 4000))])
+})
+
+test("login and logout refuse a file that holds anything besides the mock's own login", () => {
+  const home = folder("claude-mixed")
+  const file = join(home, ".credentials.json")
+  const mixed = JSON.stringify({ mockAgents: { account: "a", method: "subscription", expiresAt: null, limited: false }, claudeAiOauth: { accessToken: "REAL" } })
+  writeFileSync(file, mixed)
+  const env = { CLAUDE_CONFIG_DIR: home }
+  assert.equal(command("claude", ["auth", "login"], env).code, 2)
+  assert.equal(command("claude", ["auth", "logout"], env).code, 2)
+  assert.equal(readFileSync(file, "utf8"), mixed)
+})
+
+test("login refuses a login path that is a link, even a dangling one", () => {
+  const home = folder("claude-link")
+  const target = join(folder("elsewhere"), "real.json")
+  symlinkSync(target, join(home, ".credentials.json"))
+  const result = command("claude", ["auth", "login"], { CLAUDE_CONFIG_DIR: home })
+  assert.equal(result.code, 2)
+  assert.equal(existsSync(target), false)
 })

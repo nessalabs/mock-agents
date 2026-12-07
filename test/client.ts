@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process"
 import { mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
+import { createInterface } from "node:readline"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { type Json, type JsonObject, Peer } from "../src/engine/jsonrpc.js"
@@ -65,6 +66,39 @@ export class Client {
 
   kinds(): string[] {
     return this.updates.map((update) => String((update["update"] as JsonObject)["sessionUpdate"]))
+  }
+
+  async stop(): Promise<void> {
+    if (this.child.exitCode !== null) return
+    const exited = new Promise((resolve) => this.child.once("exit", resolve))
+    this.child.stdin?.end()
+    await exited
+  }
+}
+
+export class Wire {
+  readonly child: ChildProcess
+  readonly lines: JsonObject[] = []
+
+  constructor(agent: string, args: string[], env: NodeJS.ProcessEnv = {}) {
+    this.child = spawn(process.execPath, [cli(agent), "acp", ...args], {
+      env: { ...process.env, ...env },
+      stdio: ["pipe", "pipe", "inherit"],
+    })
+    if (!this.child.stdout) throw new Error("no pipes")
+    createInterface({ input: this.child.stdout }).on("line", (line) => this.lines.push(JSON.parse(line) as JsonObject))
+  }
+
+  send(message: Json | string): void {
+    this.child.stdin?.write(`${typeof message === "string" ? message : JSON.stringify(message)}\n`)
+  }
+
+  async until(done: (lines: JsonObject[]) => boolean, ms = 5000): Promise<void> {
+    const deadline = Date.now() + ms
+    while (!done(this.lines)) {
+      if (Date.now() > deadline) throw new Error(`timed out; saw ${JSON.stringify(this.lines)}`)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
   }
 
   async stop(): Promise<void> {

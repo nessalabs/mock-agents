@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 
@@ -40,14 +41,20 @@ function isLogin(value: unknown): value is MockLogin {
 }
 
 export function readLogin(file: string, now: Date): LoginState {
-  if (!existsSync(file)) return { kind: "signed-out" }
+  let entry
+  try {
+    entry = lstatSync(file)
+  } catch {
+    return { kind: "signed-out" }
+  }
+  if (!entry.isFile()) return { kind: "foreign", file }
   let parsed: unknown
   try {
     parsed = JSON.parse(readFileSync(file, "utf8"))
   } catch {
     return { kind: "foreign", file }
   }
-  if (typeof parsed !== "object" || parsed === null || !(MARKER in parsed)) {
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed) || Object.keys(parsed).join() !== MARKER) {
     return { kind: "foreign", file }
   }
   const login = (parsed as Record<string, unknown>)[MARKER]
@@ -64,7 +71,9 @@ export function writeLogin(file: string, login: MockLogin): void {
     throw new Error(`${file} holds a login this tool did not write; refusing to replace it`)
   }
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-  writeFileSync(file, `${JSON.stringify({ [MARKER]: login }, null, 2)}\n`, { mode: 0o600 })
+  const staged = `${file}.${process.pid}.${randomUUID()}.tmp`
+  writeFileSync(staged, `${JSON.stringify({ [MARKER]: login }, null, 2)}\n`, { mode: 0o600, flag: "wx" })
+  renameSync(staged, file)
 }
 
 export function removeLogin(file: string): boolean {
