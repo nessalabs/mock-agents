@@ -11,6 +11,7 @@ import { cli, command, fixture, folder, scenarioFile } from "./client.js"
 
 const root = fileURLToPath(new URL("../..", import.meta.url))
 const codexAcp = join(root, "node_modules", "@agentclientprotocol", "codex-acp", "dist", "index.js")
+const claudeAcp = join(root, "node_modules", "@agentclientprotocol", "claude-agent-acp", "dist", "index.js")
 const tapScript = join(root, "scripts", "record-native", "tap.mjs")
 const schemaDir = folder("codex-schema")
 
@@ -24,6 +25,7 @@ before(() => {
   assert.equal(generated.status, 0, generated.stderr)
 })
 
+type Agent = "codex" | "claude"
 type Route = "direct" | "native"
 type Decision = "allow" | "deny"
 
@@ -33,6 +35,11 @@ interface Prompt {
   readonly cancelAfter?: string
 }
 
+interface Played {
+  readonly auth: Json[]
+  readonly outcomes: Outcome[]
+}
+
 interface Outcome {
   readonly message: string
   readonly thought: string
@@ -40,27 +47,28 @@ interface Outcome {
   readonly stop: string
 }
 
-function signedInHome(): NodeJS.ProcessEnv {
-  const home = folder("codex-home")
-  const env = { CODEX_HOME: home, HOME: folder("home") }
-  const result = command("codex", ["login"], env)
+function signedInHome(agent: Agent): NodeJS.ProcessEnv {
+  const home = folder(`${agent}-home`)
+  const env = { [agent === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"]: home, HOME: folder("home") }
+  const result = command(agent, agent === "codex" ? ["login"] : ["auth", "login"], env)
   assert.equal(result.code, 0, result.stderr)
   return env
 }
 
-function launch(route: Route, scenario: string, env: NodeJS.ProcessEnv, tap?: string): ChildProcess {
+function launch(agent: Agent, route: Route, scenario: string, env: NodeJS.ProcessEnv, tap?: string): ChildProcess {
   const base = { PATH: process.env["PATH"] ?? "", ...env }
   if (route === "direct") {
-    return spawn(process.execPath, [cli("codex"), "acp", "--scenario", scenario], {
+    return spawn(process.execPath, [cli(agent), "acp", "--scenario", scenario], {
       env: base,
       stdio: ["pipe", "pipe", "ignore"],
     })
   }
-  return spawn(process.execPath, [codexAcp], {
+  const variable = agent === "codex" ? "CODEX_PATH" : "CLAUDE_CODE_EXECUTABLE"
+  return spawn(process.execPath, [agent === "codex" ? codexAcp : claudeAcp], {
     env: {
       ...base,
       MOCK_AGENTS_SCENARIO: scenario,
-      ...(tap ? { CODEX_PATH: tapScript, TAP_REAL: cli("codex"), TAP_LOG: tap } : { CODEX_PATH: cli("codex") }),
+      ...(tap ? { [variable]: tapScript, TAP_REAL: cli(agent), TAP_LOG: tap } : { [variable]: cli(agent) }),
     },
     stdio: ["pipe", "pipe", "ignore"],
   })
@@ -77,17 +85,29 @@ function failureOf(error: unknown): string {
 }
 
 async function play(
+  agent: Agent,
   route: Route,
   scenario: Json,
   prompts: Prompt[],
   cwd = folder("cwd"),
   mcpServers: Json[] = [],
   tap?: string,
-): Promise<Outcome[]> {
-  const child = launch(route, scenarioFile(scenario), signedInHome(), tap)
+  real?: { readonly executable: string; readonly env: NodeJS.ProcessEnv },
+): Promise<Played> {
+  const child = real
+    ? spawn(process.execPath, [agent === "codex" ? codexAcp : claudeAcp], {
+        env: { PATH: process.env["PATH"] ?? "", HOME: folder("home"), CLAUDE_CONFIG_DIR: folder("claude-home"), CLAUDE_CODE_EXECUTABLE: real.executable, ...real.env },
+        stdio: ["pipe", "pipe", "ignore"],
+      })
+    : launch(agent, route, scenarioFile(scenario), signedInHome(agent), tap)
   if (!child.stdout || !child.stdin) throw new Error("no pipes")
   const peer = new Peer(child.stdout, child.stdin)
   const outcomes: Outcome[] = []
+  const auth: Json[] = []
+  peer.onNotification("_auth/status_update", (params) => {
+    const status = params["authStatus"] ?? null
+    if (JSON.stringify(auth.at(-1)) !== JSON.stringify(status)) auth.push(status)
+  })
   let current = { message: "", thought: "", tools: new Map<string, string>() }
   let decision: Decision = "allow"
   let cancelAfter: string | undefined
@@ -133,68 +153,75 @@ async function play(
       }
       outcomes.push({ message: current.message, thought: current.thought, tools: [...current.tools.values()], stop })
     }
+    await new Promise((resolve) => setTimeout(resolve, 50))
   } finally {
     child.kill()
   }
-  return outcomes
+  return { auth, outcomes }
 }
 
-async function bothRoutes(scenario: Json, prompts: Prompt[], mcpServers: Json[] = []): Promise<[Outcome[], Outcome[]]> {
-  return Promise.all([play("direct", scenario, prompts, folder("cwd"), mcpServers), play("native", scenario, prompts, folder("cwd"), mcpServers)])
+async function bothRoutes(agent: Agent, scenario: Json, prompts: Prompt[], mcpServers: Json[] = []): Promise<[Played, Played]> {
+  return Promise.all([
+    play(agent, "direct", scenario, prompts, folder("cwd"), mcpServers),
+    play(agent, "native", scenario, prompts, folder("cwd"), mcpServers),
+  ])
 }
 
 const tour = (await import("node:fs")).readFileSync(join(root, "fixtures", "tour.json"), "utf8")
 
-test("the tour plays the same under real codex-acp as the mock ACP agent", async () => {
-  const prompts: Prompt[] = [
-    { text: "plan" },
-    { text: "edit", decision: "allow" },
-    { text: "edit", decision: "deny" },
-    { text: "wait", cancelAfter: "Working..." },
-    { text: "hello" },
-    { text: "limit" },
-  ]
-  const [direct, native] = await bothRoutes(JSON.parse(tour) as Json, prompts)
-  assert.deepEqual(native, direct)
-  assert.equal(direct[0]?.thought, "Looking at the folder first.")
-  assert.equal(direct[1]?.message, "Saved.")
-  assert.equal(direct[2]?.message, "Left it alone.")
-  assert.equal(direct[3]?.stop, "cancelled")
-  assert.equal(direct[4]?.message, "Mock reply.")
-})
+for (const agent of ["codex", "claude"] as const) {
+  test(`${agent}: the tour plays the same under the real adapter as the mock ACP agent`, async () => {
+    const prompts: Prompt[] = [
+      { text: "plan" },
+      { text: "edit", decision: "allow" },
+      { text: "edit", decision: "deny" },
+      { text: "wait", cancelAfter: "Working..." },
+      { text: "hello" },
+      { text: "limit" },
+    ]
+    const [direct, native] = await bothRoutes(agent, JSON.parse(tour) as Json, prompts)
+    assert.deepEqual(native, direct)
+    assert.equal(direct.outcomes[0]?.thought, "Looking at the folder first.")
+    assert.equal(direct.outcomes[1]?.message, "Saved.")
+    assert.equal(direct.outcomes[2]?.message, "Left it alone.")
+    assert.equal(direct.outcomes[3]?.stop, "cancelled")
+    assert.equal(direct.outcomes[4]?.message, "Mock reply.")
+    if (agent === "claude") assert.deepEqual(direct.auth.at(-1), { kind: "account", label: "Claude Max", account: { plan: "max", email: "mock@example.com" } })
+  })
 
-test("an expired login fails the turn the same way on both routes", async () => {
-  const [direct, native] = await bothRoutes(JSON.parse(tour) as Json, [{ text: "expire" }])
-  assert.deepEqual(native, direct)
-  assert.match(direct[0]?.stop ?? "", /^error /)
-})
+  test(`${agent}: an expired login fails the turn the same way on both routes`, async () => {
+    const [direct, native] = await bothRoutes(agent, JSON.parse(tour) as Json, [{ text: "expire" }])
+    assert.deepEqual(native, direct)
+    assert.match(direct.outcomes[0]?.stop ?? "", /^error /)
+  })
 
-test("a tool step calls the MCP server on both routes", async () => {
-  const scenario = {
-    turns: [
-      {
-        steps: [
-          { do: "tool", title: "Echo", call: { server: "echo", tool: "say", arguments: { word: "hi" } } },
-          { do: "text", chunks: ["Echoed."] },
-          { do: "end" },
-        ],
-      },
-    ],
-  }
-  const servers = [{ name: "echo", command: process.execPath, args: [fixture("echo-mcp.mjs")], env: [] }]
-  const [direct, native] = await bothRoutes(scenario, [{ text: "go" }], servers)
-  assert.deepEqual(native, direct)
-  assert.deepEqual(direct[0]?.tools, ["completed"])
-})
+  test(`${agent}: a tool step calls the MCP server on both routes`, async () => {
+    const scenario = {
+      turns: [
+        {
+          steps: [
+            { do: "tool", title: "Echo", call: { server: "echo", tool: "say", arguments: { word: "hi" } } },
+            { do: "text", chunks: ["Echoed."] },
+            { do: "end" },
+          ],
+        },
+      ],
+    }
+    const servers = [{ name: "echo", command: process.execPath, args: [fixture("echo-mcp.mjs")], env: [] }]
+    const [direct, native] = await bothRoutes(agent, scenario, [{ text: "go" }], servers)
+    assert.deepEqual(native, direct)
+    assert.deepEqual(direct.outcomes[0]?.tools, ["completed"])
+  })
 
-test("the comparison notices when the two routes play different scenarios", async () => {
-  const changed = JSON.parse(tour.replace("Saved.", "Kept.")) as Json
-  const [direct, native] = await Promise.all([
-    play("direct", JSON.parse(tour) as Json, [{ text: "edit" }]),
-    play("native", changed, [{ text: "edit" }]),
-  ])
-  assert.notDeepEqual(native, direct)
-})
+  test(`${agent}: the comparison notices when the two routes play different scenarios`, async () => {
+    const changed = JSON.parse(tour.replace("Saved.", "Kept.")) as Json
+    const [direct, native] = await Promise.all([
+      play(agent, "direct", JSON.parse(tour) as Json, [{ text: "edit" }]),
+      play(agent, "native", changed, [{ text: "edit" }]),
+    ])
+    assert.notDeepEqual(native, direct)
+  })
+}
 
 interface Tapped {
   readonly dir: "in" | "out"
@@ -274,6 +301,7 @@ test("every frame mock-codex app-server sends fits the schema the real codex gen
     ...(scenario["turns"] as Json[]),
   ]
   await play(
+    "codex",
     "native",
     { turns },
     [
@@ -300,4 +328,52 @@ test("the schema check rejects a frame the real codex would never send", () => {
     { dir: "out", line: JSON.stringify({ method: "item/completed", params: { item, threadId: "t", turnId: "u", completedAtMs: 0 } }) },
   ]
   assert.equal(invalidFrames(frames).length, 1)
+})
+
+const realClaude = join(root, "node_modules", "@anthropic-ai", `claude-agent-sdk-${process.platform}-${process.arch}`, "claude")
+
+interface FakeModel {
+  readonly port: number
+  close(): void
+}
+
+type Reply = { readonly blocks: Array<{ readonly text: string } | { readonly tool: string; readonly input: Json }> }
+
+test("mock-claude and the real Claude Code look the same to claude-agent-acp", { skip: !existsSync(realClaude) }, async () => {
+  const fake = (await import(join(root, "scripts", "record-native", "fake-messages.mjs"))) as {
+    fakeMessages(pick: (request: unknown, turn: number) => Reply): Promise<FakeModel>
+  }
+  const replies: Reply[] = [
+    { blocks: [{ text: "Hello there." }] },
+    { blocks: [{ tool: "Bash", input: { command: "echo hi", description: "Say hi" } }] },
+    { blocks: [{ text: "Ran it." }] },
+    { blocks: [{ tool: "mcp__echo__say", input: { word: "hi" } }] },
+    { blocks: [{ text: "Echoed." }] },
+  ]
+  const model = await fake.fakeMessages((_, turn) => replies[Math.min(turn - 1, replies.length - 1)] ?? { blocks: [] })
+  const scenario = {
+    turns: [
+      { when: "hello", steps: [{ do: "text", chunks: ["Hello there."] }, { do: "end" }] },
+      { when: "run", steps: [{ do: "run", script: "echo hi", title: "Say hi" }, { do: "text", chunks: ["Ran it."] }, { do: "end" }] },
+      {
+        when: "echo",
+        steps: [{ do: "tool", title: "Echo", call: { server: "echo", tool: "say", arguments: { word: "hi" } } }, { do: "text", chunks: ["Echoed."] }, { do: "end" }],
+      },
+    ],
+  }
+  const prompts: Prompt[] = [{ text: "hello" }, { text: "run" }, { text: "echo" }]
+  const servers = [{ name: "echo", command: process.execPath, args: [fixture("echo-mcp.mjs")], env: [] }]
+  try {
+    const [real, mock] = await Promise.all([
+      play("claude", "native", scenario, prompts, folder("cwd"), servers, undefined, {
+        executable: realClaude,
+        env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${model.port}`, ANTHROPIC_API_KEY: "test", DISABLE_TELEMETRY: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
+      }),
+      play("claude", "native", scenario, prompts, folder("cwd"), servers),
+    ])
+    assert.deepEqual(mock.outcomes, real.outcomes)
+    assert.equal(real.outcomes[2]?.message, "Echoed.")
+  } finally {
+    model.close()
+  }
 })

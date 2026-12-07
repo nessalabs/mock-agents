@@ -249,10 +249,8 @@ class AcpWire implements TurnWire {
         return
       case "failed": {
         const frame = this.frame(settled.failure)
-        const said = typeof frame.data === "object" && frame.data !== null && !Array.isArray(frame.data) ? frame.data["message"] : undefined
-        if (this.profile.failureText && typeof said === "string") {
-          this.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${said}\n\n` } })
-        }
+        const said = this.profile.failureText?.(settled.failure.kind)
+        if (said !== undefined) this.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: said } })
         prompt.reject(new RpcError(frame.code, frame.message, frame.data))
         return
       }

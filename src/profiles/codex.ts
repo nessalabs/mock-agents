@@ -22,11 +22,11 @@ export const codex: Profile = {
   fullAccessMode: "agent-full-access",
   initialize: () => clone(resultOf(frames, 1)),
   authStatus(login: LoginState): JsonObject {
-    if (login.kind === "signed-in") {
-      return { authStatus: { kind: login.login.method === "api-key" ? "api-key" : "chat-gpt", label: login.login.account } }
-    }
-    return { authStatus: { kind: "none", label: "Not logged in" } }
+    if (login.kind !== "signed-in") return { authStatus: { kind: "none", label: "Not logged in" } }
+    if (login.login.method === "api-key") return { authStatus: { kind: "api_key", label: "OpenAI API key" } }
+    return { authStatus: { kind: "account", label: "ChatGPT Plus", account: { email: login.login.account, plan: "plus" } } }
   },
+
   sessionNew: (sessionId: string) => ({
     sessionId,
     modes: { currentModeId: "auto", availableModes: MODES },
@@ -63,5 +63,6 @@ export const codex: Profile = {
   sessionNotifications: () => [],
   signInExpired: acpFrame(UNAUTHORIZED_MESSAGE, "unauthorized"),
   usageLimit: acpFrame(USAGE_LIMIT_MESSAGE, "usageLimitExceeded"),
-  failureText: true,
+  failureText: (kind) =>
+    kind === "usage-limit" ? `${USAGE_LIMIT_MESSAGE}\n\n` : kind === "sign-in-expired" ? `${UNAUTHORIZED_MESSAGE}\n\n` : undefined,
 }

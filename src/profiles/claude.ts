@@ -9,6 +9,8 @@ import {
   resultOf,
 } from "./profile.js"
 
+import { FAILURES, acpFailure, authStatus } from "./claude-native.js"
+
 const frames = recording("claude-agent-acp-0.76.0.handshake.json")
 
 export const claude: Profile = {
@@ -21,22 +23,14 @@ export const claude: Profile = {
   sessionNewNeedsLogin: false,
   fullAccessMode: "bypassPermissions",
   initialize: () => clone(resultOf(frames, 1)),
-  authStatus(login: LoginState): JsonObject {
-    if (login.kind === "signed-in") {
-      return { authStatus: { kind: "subscription", label: login.login.account } }
-    }
-    return { authStatus: { kind: "none", label: "Not logged in" } }
-  },
+  authStatus: (login: LoginState): JsonObject => ({ authStatus: authStatus(login) }),
   sessionNew: (sessionId: string) =>
     replaceSessionId(resultOf(frames, 2), RECORDED_SESSION, sessionId) as JsonObject,
   sessionNotifications: (sessionId: string) =>
     frames
       .filter((frame) => frame["method"] === "session/update")
       .map((frame) => replaceSessionId(frame["params"] ?? {}, RECORDED_SESSION, sessionId) as JsonObject),
-  signInExpired: {
-    code: -32603,
-    message: "Failed to authenticate: OAuth session expired and could not be refreshed",
-    data: { errorKind: "authentication_failed" },
-  },
-  usageLimit: { code: -32603, message: "You've hit your weekly limit" },
+  signInExpired: acpFailure("sign-in-expired"),
+  usageLimit: acpFailure("usage-limit"),
+  failureText: (kind) => (kind === "usage-limit" || kind === "sign-in-expired" ? FAILURES[kind].text : undefined),
 }

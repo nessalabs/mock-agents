@@ -3,6 +3,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { AccountLocation, LoginState } from "../accounts/store.js"
 import type { Json, JsonObject } from "../engine/jsonrpc.js"
+import type { FailureKind } from "../engine/turns.js"
 
 export interface ErrorFrame {
   readonly code: number
@@ -25,7 +26,7 @@ export interface Profile {
   sessionNotifications(sessionId: string): JsonObject[]
   readonly signInExpired: ErrorFrame
   readonly usageLimit: ErrorFrame
-  readonly failureText?: true
+  readonly failureText?: (kind: FailureKind) => string | undefined
 }
 
 export const AUTH_REQUIRED: ErrorFrame = { code: -32000, message: "Authentication required" }

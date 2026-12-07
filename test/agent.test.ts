@@ -27,7 +27,7 @@ test("mock-claude answers initialize with the recorded handshake and its auth st
   })
   await new Promise((resolve) => setTimeout(resolve, 20))
   assert.deepEqual(client.notifications[0]?.params, {
-    authStatus: { kind: "subscription", label: "work@example.com" },
+    authStatus: { kind: "account", label: "Claude Max", account: { plan: "max", email: "work@example.com" } },
   })
   await client.stop()
 })

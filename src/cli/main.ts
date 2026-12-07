@@ -1,10 +1,12 @@
 import { parseArgs } from "node:util"
 import { accountFile, readLogin, removeLogin, writeLogin } from "../accounts/store.js"
 import { serve } from "../engine/agent.js"
+import { serveClaudeStreamJson } from "../native/claude-stream-json.js"
 import { serveCodexAppServer } from "../native/codex-app-server.js"
 import { DEFAULT_SCENARIO, loadScenario } from "../fixtures/scenario.js"
 import { profileFor } from "../profiles/index.js"
 import { usageReport } from "../profiles/antigravity.js"
+import { API_KEY_SOURCE, PLAN } from "../profiles/claude-native.js"
 import type { Profile } from "../profiles/profile.js"
 
 interface Io {
@@ -74,6 +76,8 @@ function loginCommand(profile: Profile, args: string[], io: Io): number {
           authMethod: login ? (login.method === "api-key" ? "api_key" : "claude.ai") : "none",
           apiProvider: "firstParty",
           ...(login ? { email: login.account } : {}),
+          ...(login && login.method === "api-key" ? { apiKeySource: API_KEY_SOURCE } : {}),
+          ...(login && login.method !== "api-key" ? { subscriptionType: PLAN } : {}),
           ...(login?.expiresAt ? { loginExpiresAt: login.expiresAt } : {}),
         },
         null,
@@ -160,6 +164,13 @@ export function main(agent: string, argv: string[], io: Io = defaultIo): number 
       exit: (code) => process.exit(code),
       ...nativeOptions(io.env),
     })
+    return "serving"
+  }
+  if (profile.agent === "claude" && argv.includes("--output-format") && argv.includes("--input-format")) {
+    serveClaudeStreamJson(
+      { profile, scenario: DEFAULT_SCENARIO, env: io.env, exit: (code) => process.exit(code), ...nativeOptions(io.env) },
+      argv,
+    )
     return "serving"
   }
   if (command === "acp" || command === undefined) {
