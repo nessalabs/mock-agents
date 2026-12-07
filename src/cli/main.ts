@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util"
 import { accountFile, readLogin, removeLogin, writeLogin } from "../accounts/store.js"
 import { serve } from "../engine/agent.js"
+import { serveCodexAppServer } from "../native/codex-app-server.js"
 import { DEFAULT_SCENARIO, loadScenario } from "../fixtures/scenario.js"
 import { profileFor } from "../profiles/index.js"
 import { usageReport } from "../profiles/antigravity.js"
@@ -125,6 +126,14 @@ function usageCommand(profile: Profile, args: string[], io: Io): number {
   return 0
 }
 
+function nativeOptions(env: NodeJS.ProcessEnv): { scenario?: ReturnType<typeof loadScenario>; control?: string; assumeSignedIn?: boolean } {
+  return {
+    ...(env["MOCK_AGENTS_SCENARIO"] ? { scenario: loadScenario(env["MOCK_AGENTS_SCENARIO"]) } : {}),
+    ...(env["MOCK_AGENTS_CONTROL"] ? { control: env["MOCK_AGENTS_CONTROL"] } : {}),
+    ...(env["MOCK_AGENTS_ASSUME_SIGNED_IN"] === "1" ? { assumeSignedIn: true } : {}),
+  }
+}
+
 export function main(agent: string, argv: string[], io: Io = defaultIo): number | "serving" {
   const profile = profileFor(agent)
   const [command, ...rest] = argv
@@ -143,6 +152,16 @@ export function main(agent: string, argv: string[], io: Io = defaultIo): number 
     return loginCommand(profile, ["login", ...rest.filter((arg) => arg !== "--login")], io)
   }
   if (profile.agent === "antigravity" && command === "-p") return usageCommand(profile, rest, io)
+  if (command === "app-server" && profile.agent === "codex") {
+    serveCodexAppServer({
+      profile,
+      scenario: DEFAULT_SCENARIO,
+      env: io.env,
+      exit: (code) => process.exit(code),
+      ...nativeOptions(io.env),
+    })
+    return "serving"
+  }
   if (command === "acp" || command === undefined) {
     const { values } = parseArgs({
       args: rest,
