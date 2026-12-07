@@ -29,7 +29,7 @@ export async function createAgent(agent: Agent, { mode = AgentMode.Mock, executa
     home = join(dir, "home")
   const socket = process.platform === "win32" ? "\\\\.\\pipe\\mock-agents-" + randomUUID() : join(dir, "control.sock")
   const owners = new Map<string, Peer>()
-  const connections = new Map<Socket,Peer>()
+  const connections = new Map<Socket, Peer>()
   const turns: Script[][] = [],
     requests: Script[] = []
   let level: "turn" | "model" | undefined
@@ -57,7 +57,8 @@ export async function createAgent(agent: Agent, { mode = AgentMode.Mock, executa
     if (s.type === "tool") active.tool = { name: s.name }
     if (agent === Agent.Kiro && s.type === "tool" && !["load_resource", "tool_call"].includes(s.name)) {
       const id = "tool::fixture::" + s.name
-      if (level === "turn" && !active.discovery) {
+      if (!active.discovery) {
+        call.fixtureSetup = "tool-discovery"
         active.discovery = true
         return { type: "tool", name: "load_resource", args: { id }, prefix }
       }
@@ -70,7 +71,7 @@ export async function createAgent(agent: Agent, { mode = AgentMode.Mock, executa
   }
   const control = createServer((conn) => {
     const peer = new Peer(conn, conn)
-    connections.set(conn,peer)
+    connections.set(conn, peer)
     peer.onNotification("owner", (p) => owners.set(String(p.id), peer))
     peer.handle("turn", (p) => {
       if (cli && active) throw new Error("The CLI fixture already has an active model turn")

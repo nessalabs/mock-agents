@@ -68,7 +68,7 @@ export function startMock(agent: Agent, control: Peer, endpoint: string) {
             rpc: { code: -32000, data: { errorType: "ServiceThrottleError", retryErrorType: "THROTTLING" } },
           }
         return agent === Agent.Antigravity
-          ? { do: "text", chunks: ["Error 429 RESOURCE_EXHAUSTED: " + geminiQuota] }
+          ? { do: "text", chunks: [`\n⚠ agent executor error: generating and executing: Error 429, Message: ${geminiQuota}, Status: RESOURCE_EXHAUSTED, Details: []\n`] }
           : { do: "usage-limit" }
       case "tool":
         return {

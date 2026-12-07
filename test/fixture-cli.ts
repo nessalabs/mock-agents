@@ -22,47 +22,58 @@ import { connect } from "./fixture-client.js"
 const liveEnabled = (agent: Agent) => (process.env.FIXTURE_CLI ?? "claude,codex").split(",").includes(agent)
 
 for (const profile of Object.values(Agent)) {
-  test(
-    "real fixture " + profile + " turns and MCP",
-    { skip: !liveEnabled(profile), timeout: 120000 },
-    async () => {
-      await using agent = await createAgent(profile, { mode: AgentMode.Cli })
-      const lookup = agent.tools.hold("lookup")
-      agent.next(reply("hello fixture"))
-      agent.next(callTool("lookup", { query: "input" }, { requireApproval: true }), reply("after lookup"))
-      const client = await connect(agent)
-      await client.prompt("first prompt")
-      assert.match(
-        JSON.stringify(client.updates.filter((u) => u.sessionUpdate === "agent_message_chunk")),
-        /hello fixture/,
-      )
-      const second = client.prompt("lookup something")
-      const call = await Promise.race([
-        lookup.called(30000),
-        second.then(() => {
-          throw Error("ended before MCP entry: " + JSON.stringify(client.updates).slice(-2000))
-        }),
-      ])
-      assert.ok(client.permissions.length)
-      await call.resolve("private fixture result")
-      await second
-      assert.match(
-        JSON.stringify(client.updates.filter((u) => u.sessionUpdate === "agent_message_chunk")),
-        /after lookup/,
-        JSON.stringify(
-          agent.model.calls.map((c) => [
-            c.path,
-            c.body.model,
-            Array.isArray(c.body.tools) ? c.body.tools.length : null,
-            c.background,
-          ]),
-        ),
-      )
-      assert.ok(agent.model.calls.some((c) => JSON.stringify(c.body).includes("private fixture result")))
-    },
-  )
+  for (const level of ["turn", "request"] as const)
+    test(
+      "real fixture " + profile + " MCP with " + level + " scripting",
+      { skip: !liveEnabled(profile), timeout: 120000 },
+      async () => {
+        await using agent = await createAgent(profile, { mode: AgentMode.Cli })
+        const lookup = agent.tools.hold("lookup")
+        const tool = callTool("lookup", { query: "input" }, { requireApproval: true })
+        if (level === "turn") {
+          agent.next(reply("hello fixture"))
+          agent.next(tool, reply("after lookup"))
+        } else {
+          agent.model.next(reply("hello fixture"))
+          agent.model.next(tool)
+          agent.model.next(reply("after lookup"))
+        }
+        const client = await connect(agent)
+        await client.prompt("first prompt")
+        assert.match(
+          JSON.stringify(client.updates.filter((u) => u.sessionUpdate === "agent_message_chunk")),
+          /hello fixture/,
+        )
+        const second = client.prompt("lookup something")
+        const call = await Promise.race([
+          lookup.called(30000),
+          second.then(() => {
+            throw Error("ended before MCP entry: " + JSON.stringify(client.updates).slice(-2000))
+          }),
+        ])
+        assert.ok(client.permissions.length)
+        await call.resolve("private fixture result")
+        await second
+        assert.match(
+          JSON.stringify(client.updates.filter((u) => u.sessionUpdate === "agent_message_chunk")),
+          /after lookup/,
+          JSON.stringify(
+            agent.model.calls.map((c) => [
+              c.path,
+              c.body.model,
+              Array.isArray(c.body.tools) ? c.body.tools.length : null,
+              c.background,
+            ]),
+          ),
+        )
+        if (profile === Agent.Kiro && level === "request") {
+          assert.equal(agent.model.calls.filter((call) => call.fixtureSetup === "tool-discovery").length, 1)
+          assert.equal(agent.model.calls.filter((call) => !call.background && !call.fixtureSetup).length, 3)
+        }
+        assert.ok(agent.model.calls.some((c) => JSON.stringify(c.body).includes("private fixture result")))
+      },
+    )
 }
-
 
 for (const profile of Object.values(Agent)) {
   test(

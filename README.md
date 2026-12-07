@@ -95,7 +95,9 @@ independent fixtures for concurrent CLI conversations.
 Use `agent.model.next(step)` to script each outbound model request separately.
 For example, queue `fail(AgentError.Throttled)` then `reply("Recovered")`
 and send one OpenCode prompt. Inspect `agent.model.calls` for the HTTP requests,
-including background traffic marked with `background: true`. A fixture
+including background traffic marked with `background: true`. Kiro marks its
+prerequisite tool discovery with `fixtureSetup: "tool-discovery"` and consumes
+the scripted tool response on the subsequent execution request. A fixture
 accepts one scripting level. Codex supports the verified usage-limit outcome.
 Queueing the unverified Codex transient-throttle outcome raises a diagnostic.
 

@@ -96,6 +96,10 @@ for (const profile of Object.values(Agent)) {
     client.stop()
     assert.deepEqual(await second, { stopReason: "cancelled" })
     assert.equal(lookup.calls.length, 1)
+    const finalStatus = profile === Agent.Claude ? "pending" : profile === Agent.Codex ? "in_progress" : "failed"
+    for (const approval of client.permissions) {
+      assert.equal(client.updates.filter(u => u.toolCallId === approval.toolCallId && u.status).at(-1)?.status,finalStatus)
+    }
     const forwarded = [Agent.Claude, Agent.OpenCode, Agent.Antigravity].includes(profile)
     if (forwarded) await agent.tools.waitForCancellation(lookup.calls[0]!.toolCallId)
     assert.equal(

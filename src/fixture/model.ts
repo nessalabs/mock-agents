@@ -9,6 +9,7 @@ import { geminiQuota, rateMessage } from "./policies.js"
 
 type Format = ModelApi | "kiro"
 export interface ModelRequest {
+  fixtureSetup?: "tool-discovery"
   path: string
   body: JsonObject
   background: boolean
