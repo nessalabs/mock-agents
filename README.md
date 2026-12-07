@@ -10,6 +10,13 @@ plays turns from a fixture file: streamed text, tool calls through real MCP
 servers, real shell commands, permission requests, file edits, cancels, and
 each agent's own error frames.
 
+`mock-claude` and `mock-codex` also take messages sent into a running turn
+(`_session/steering`) the way each adapter does: both join a running turn,
+Claude answers `promptRequired` when no turn runs while Codex starts a turn of
+its own, and Claude holds a message sent during a review, running it after a
+cancel. The rules and how they are checked are in
+[docs/session-state.md](docs/session-state.md#steering).
+
 This project is not affiliated with Anthropic, OpenAI, Amazon, the OpenCode
 project or Google. Agent names identify which program a mock stands in for.
 

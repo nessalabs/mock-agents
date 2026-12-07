@@ -5,28 +5,41 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import * as real from "../src/engine/session.js"
-import type { Outcome, QueuePolicy, SessionEvent, SessionState, Transition } from "../src/engine/session.js"
+import type { Outcome, QueuePolicy, SessionEvent, SessionState, SteeringPolicy, Transition } from "../src/engine/session.js"
 
 type Machine = {
-  step: (state: SessionState, event: SessionEvent, queue: QueuePolicy) => Transition
+  step: (state: SessionState, event: SessionEvent, queue: QueuePolicy, steering?: SteeringPolicy) => Transition
   currentTurn: (state: SessionState) => number | undefined
   mayEmit: (state: SessionState, turn: number) => boolean
   initialSession: SessionState
 }
 
+type SteerFate = "held" | "delivered" | "adopted" | "forgotten" | "not taken"
+
 interface World {
   readonly state: SessionState
   readonly settled: Readonly<Record<number, Outcome>>
   readonly cancelMarked: readonly number[]
+  readonly steers: Readonly<Record<number, SteerFate>>
 }
+
+interface Setup {
+  readonly queue: QueuePolicy
+  readonly steering?: SteeringPolicy
+}
+
+const CLAUDE_STEERING: SteeringPolicy = { idle: "prompt-required", asking: "hold" }
+const CODEX_STEERING: SteeringPolicy = { idle: "start-turn", asking: "inject" }
+const MAX_STEERS = 2
 
 const TURNS = [1, 2, 3]
 const ASKS = [1, 2]
 const MAX_PROMPTS = 3
 const DEPTH = 9
 
-function events(): SessionEvent[] {
+function events(setup: Setup): SessionEvent[] {
   const all: SessionEvent[] = [{ kind: "prompt" }, { kind: "cancel" }, { kind: "close" }]
+  if (setup.steering) all.push({ kind: "steer" })
   for (const turn of TURNS) {
     all.push({ kind: "ask", turn })
     all.push({ kind: "await-cancel", turn })
@@ -37,8 +50,12 @@ function events(): SessionEvent[] {
   return all
 }
 
-function check(m: Machine, world: World, queue: QueuePolicy): void {
+function check(m: Machine, world: World, { queue }: Setup): void {
   const { state, settled } = world
+  if (state.held.length > 0) assert.equal(state.phase.kind, "asking", "only an open ask holds steers")
+  for (const [steer, fate] of Object.entries(world.steers)) {
+    assert.equal(fate === "held", state.held.includes(Number(steer)), `steer ${steer} is held exactly while the state holds it`)
+  }
   const current = m.currentTurn(state)
   const issued = TURNS.filter((turn) => turn < state.nextTurn)
   for (const turn of issued) {
@@ -64,9 +81,50 @@ function check(m: Machine, world: World, queue: QueuePolicy): void {
   }
 }
 
-function advance(m: Machine, world: World, event: SessionEvent, queue: QueuePolicy): World {
+function steerFates(m: Machine, world: World, event: SessionEvent, transition: Transition): Record<number, SteerFate> {
+  const steers: Record<number, SteerFate> = { ...world.steers }
+  const answers = transition.effects.filter((effect) => effect.kind === "steered")
+  if (event.kind === "steer") {
+    const id = world.state.nextSteer
+    assert.equal(answers.length, 1, "a steer is answered exactly once")
+    assert.deepEqual(transition.effects[0], answers[0], "a steer is answered before anything else")
+    const answer = answers[0]?.kind === "steered" ? answers[0].answer : undefined
+    if (answer === "promptRequired" || answer === "closed" || answer === "unsupported") {
+      assert.deepEqual(transition.state, { ...world.state, nextSteer: id + 1 }, `a steer answered ${answer} changes nothing`)
+      steers[id] = "not taken"
+    } else if (answer === "startedNewTurn") {
+      steers[id] = "adopted"
+      const adopt = transition.effects.find((effect) => effect.kind === "adopt" && effect.steer === id)
+      assert.ok(adopt, "a steer that starts a turn of its own adopts one")
+    } else steers[id] = "held"
+  } else assert.equal(answers.length, 0, "only a steer is answered")
+  for (const effect of transition.effects) {
+    if (effect.kind === "inject") {
+      assert.ok(steers[effect.steer] === "held", `steer ${effect.steer} is delivered once, from held`)
+      assert.ok(m.mayEmit(transition.state, effect.turn), `steer ${effect.steer} goes to a turn that may still speak`)
+      steers[effect.steer] = "delivered"
+    }
+    if (effect.kind === "adopt") {
+      assert.ok(steers[effect.steer] === "held" || (event.kind === "steer" && steers[effect.steer] === "adopted"), `steer ${effect.steer} is adopted once`)
+      steers[effect.steer] = "adopted"
+      const turn = effect.turn
+      assert.ok(m.currentTurn(transition.state) === turn || transition.state.queued.includes(turn), `adopted turn ${turn} runs or waits`)
+    }
+    if (effect.kind === "forget") {
+      assert.ok(steers[effect.steer] === "held", `steer ${effect.steer} is forgotten only while held`)
+      steers[effect.steer] = "forgotten"
+    }
+  }
+  for (const [steer, fate] of Object.entries(steers)) {
+    if (fate === "held") assert.ok(transition.state.held.includes(Number(steer)), `steer ${steer} is delivered, held, adopted or forgotten`)
+  }
+  return steers
+}
+
+function advance(m: Machine, world: World, event: SessionEvent, setup: Setup): World {
+  const queue = setup.queue
   const before = m.currentTurn(world.state)
-  const transition = m.step(world.state, event, queue)
+  const transition = m.step(world.state, event, queue, setup.steering)
   const settled: Record<number, Outcome> = { ...world.settled }
   const starts: number[] = []
   for (const effect of transition.effects) {
@@ -102,7 +160,8 @@ function advance(m: Machine, world: World, event: SessionEvent, queue: QueuePoli
     assert.deepEqual(transition.state, world.state, "a stale answer changes nothing")
   }
   if (event.kind === "cancel" && queue === "cancel-all") {
-    assert.deepEqual(transition.state.queued, [], "a cancel that cancels everything leaves nothing queued")
+    const leaked = transition.effects.flatMap((effect) => (effect.kind === "adopt" ? [effect.turn] : []))
+    assert.deepEqual(transition.state.queued, leaked, "a cancel that cancels everything leaves only the held steers queued")
   }
   if (event.kind === "cancel" && before !== undefined && queue === "keep") {
     for (const turn of world.state.queued) assert.ok(!(turn in settled), `a cancel keeps queued turn ${turn}`)
@@ -114,11 +173,13 @@ function advance(m: Machine, world: World, event: SessionEvent, queue: QueuePoli
       : event.kind === "cancel" && before !== undefined && before in settled && !(before in world.settled)
         ? [...world.cancelMarked, before, ...droppedByCancel]
         : [...world.cancelMarked, ...droppedByCancel]
-  return { state: transition.state, settled, cancelMarked }
+  return { state: transition.state, settled, cancelMarked, steers: steerFates(m, world, event, transition) }
 }
 
-function explore(m: Machine, queue: QueuePolicy): void {
-  let frontier: World[] = [{ state: m.initialSession, settled: {}, cancelMarked: [] }]
+function explore(m: Machine, setup: Setup): void {
+  const queue = setup.queue
+  let frontier: World[] = [{ state: m.initialSession, settled: {}, cancelMarked: [], steers: {} }]
+  const fates = new Set<SteerFate>()
   const seen = new Set<string>()
   let explored = 0
   let sawSettledCancelled = false
@@ -126,10 +187,12 @@ function explore(m: Machine, queue: QueuePolicy): void {
   for (let depth = 0; depth < DEPTH; depth++) {
     const next: World[] = []
     for (const world of frontier) {
-      for (const event of events()) {
+      for (const event of events(setup)) {
         if (event.kind === "prompt" && world.state.nextTurn > MAX_PROMPTS) continue
-        const after = advance(m, world, event, queue)
-        check(m, after, queue)
+        if (event.kind === "steer" && (world.state.nextSteer > MAX_STEERS || world.state.nextTurn > MAX_PROMPTS)) continue
+        const after = advance(m, world, event, setup)
+        check(m, after, setup)
+        for (const fate of Object.values(after.steers)) fates.add(fate)
         if (Object.values(after.settled).some((o) => o.kind === "stopped" && o.reason === "cancelled")) {
           sawSettledCancelled = true
         }
@@ -146,17 +209,61 @@ function explore(m: Machine, queue: QueuePolicy): void {
   assert.ok(explored > 1000, `explored ${explored} states`)
   assert.ok(sawSettledCancelled, "some path settles a turn as cancelled")
   if (queue === "keep") assert.ok(sawQueuedStart, "some path starts a queued turn")
+  if (setup.steering?.asking === "hold") {
+    for (const fate of ["delivered", "adopted", "forgotten", "not taken"] as const) assert.ok(fates.has(fate), `some steer is ${fate}`)
+  }
+  if (setup.steering?.idle === "start-turn") assert.ok(fates.has("adopted"), "some steer starts a turn of its own")
 }
 
 for (const queue of ["refuse", "keep", "cancel-all"] as const) {
   test(`every reachable session state keeps the turn rules (queue ${queue})`, () => {
-    explore(real, queue)
+    explore(real, { queue })
   })
 }
 
+test("every reachable state keeps the turn and steering rules (claude-agent-acp)", () => {
+  explore(real, { queue: "cancel-all", steering: CLAUDE_STEERING })
+})
+
+test("every reachable state keeps the turn and steering rules (codex-acp)", () => {
+  explore(real, { queue: "keep", steering: CODEX_STEERING })
+})
+
 const compiled = fileURLToPath(new URL("../src/engine/session.js", import.meta.url))
 
-const CONTROLS: Array<{ name: string; from: string; to: string; queue: QueuePolicy; rule: RegExp }> = [
+const CONTROLS: Array<{ name: string; from: string; to: string; queue: QueuePolicy; steering?: SteeringPolicy; rule: RegExp }> = [
+  {
+    name: "an answered review drops the steers it held",
+    from: "...state.held.map((steer) => ({ kind: \"inject\", turn: event.turn, steer })),",
+    to: "",
+    queue: "cancel-all",
+    steering: CLAUDE_STEERING,
+    rule: /steer \d is delivered, held, adopted or forgotten/,
+  },
+  {
+    name: "a cancel while asking drops the steers it held",
+    from: "const leaked = adopted(marked, state.held)",
+    to: "const leaked = adopted(marked, [])",
+    queue: "cancel-all",
+    steering: CLAUDE_STEERING,
+    rule: /steer \d is delivered, held, adopted or forgotten/,
+  },
+  {
+    name: "a steer is injected into a cancelled turn",
+    from: "if (phase.kind !== \"idle\" && !state.cancelled) {",
+    to: "if (phase.kind !== \"idle\") {",
+    queue: "keep",
+    steering: CODEX_STEERING,
+    rule: /goes to a turn that may still speak/,
+  },
+  {
+    name: "a steer that starts a turn of its own is not run",
+    from: "state: { ...own.state, queued: [...state.queued, turn] },",
+    to: "state: { ...own.state },",
+    queue: "keep",
+    steering: CODEX_STEERING,
+    rule: /adopted turn \d runs or waits|must be exactly one of current, queued or settled/,
+  },
   {
     name: "a finished turn reports end_turn although it was cancelled",
     from: 'const reason = state.cancelled ? "cancelled" : event.reason',
@@ -190,7 +297,7 @@ const CONTROLS: Array<{ name: string; from: string; to: string; queue: QueuePoli
     from: 'const kept = queue === "cancel-all" ? [] : state.queued',
     to: "const kept = state.queued",
     queue: "cancel-all",
-    rule: /a cancel that cancels everything leaves nothing queued|must be exactly one of current, queued or settled/,
+    rule: /a cancel that cancels everything leaves only the held steers queued|must be exactly one of current, queued or settled/,
   },
   {
     name: "a cancel that should keep queued prompts cancels them",
@@ -230,7 +337,10 @@ for (const control of CONTROLS) {
     const file = join(folder, "session.mjs")
     writeFileSync(file, source.replace(control.from, control.to))
     const mutated = (await import(pathToFileURL(file).href)) as Machine
-    assert.throws(() => explore(mutated, control.queue), { name: "AssertionError", message: control.rule })
+    assert.throws(() => explore(mutated, { queue: control.queue, ...(control.steering ? { steering: control.steering } : {}) }), {
+      name: "AssertionError",
+      message: control.rule,
+    })
   })
 }
 

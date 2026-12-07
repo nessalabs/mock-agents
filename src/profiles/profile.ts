@@ -3,7 +3,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { AccountLocation, LoginState } from "../accounts/store.js"
 import type { Json, JsonObject } from "../engine/jsonrpc.js"
-import type { QueuePolicy } from "../engine/session.js"
+import type { QueuePolicy, SteeringPolicy } from "../engine/session.js"
 import type { FailureKind } from "../engine/turns.js"
 
 export interface ErrorFrame {
@@ -19,6 +19,7 @@ export interface Profile {
   readonly recorded: { readonly initialize: boolean; readonly sessionNew: boolean }
   readonly account: AccountLocation | null
   readonly promptQueue: QueuePolicy
+  readonly steering?: SteeringPolicy
   readonly sessionNewNeedsLogin: boolean
   readonly fullAccessMode: string | null
   initialize(): JsonObject

@@ -309,6 +309,7 @@ export class MockAgent {
     handle("session/set_mode", (params) => this.setMode(params))
     handle("session/set_config_option", (params) => this.setConfig(params))
     handle("session/prompt", (params) => this.prompt(params))
+    handle("_session/steering", (params) => this.steer(params))
     handle("session/close", (params) => this.close(params))
     handle("session/list", (params) => this.list(params))
     handle("session/fork", (params) => this.fork(params))
@@ -358,6 +359,7 @@ export class MockAgent {
     const wire = new AcpWire(this.peer, this.profile, id, cwd)
     const host: TurnHost = {
       queue: this.profile.promptQueue,
+      ...(this.profile.steering ? { steering: this.profile.steering } : {}),
       steps: (text) => this.context.steps(text),
       ...this.options.fixture,
       loginFailure: () => this.context.loginFailure(),
@@ -463,6 +465,23 @@ export class MockAgent {
       live.wire.pending = { resolve, reject }
       live.session.prompt(text)
     })
+  }
+
+  private steer(params: JsonObject): Json {
+    if (!this.profile.steering) throw new RpcError(-32601, "Method not found: _session/steering")
+    const live = this.live(params)
+    const answer = live.session.steer(textOf(params["prompt"] ?? []))
+    switch (answer) {
+      case "injected":
+      case "startedNewTurn":
+        return { outcome: answer }
+      case "promptRequired":
+        return { outcome: answer, reason: "noRunningTurn" }
+      case "closed":
+        throw new RpcError(-32603, "Session closed")
+      case "unsupported":
+        throw new RpcError(-32601, "Method not found: _session/steering")
+    }
   }
 
   private cancel(params: JsonObject): void {

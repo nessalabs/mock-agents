@@ -6,7 +6,19 @@ import type { Step } from "../fixtures/scenario.js"
 import type { Json, JsonObject } from "./jsonrpc.js"
 import type { McpServer } from "./mcp.js"
 import { McpClients } from "./mcp.js"
-import { type Effect, type Outcome, type QueuePolicy, type SessionEvent, type SessionState, type StopReason, initialSession, mayEmit, step } from "./session.js"
+import {
+  type Effect,
+  type Outcome,
+  type QueuePolicy,
+  type SessionEvent,
+  type SessionState,
+  type SteerAnswer,
+  type SteeringPolicy,
+  type StopReason,
+  initialSession,
+  mayEmit,
+  step,
+} from "./session.js"
 
 export type { StopReason }
 
@@ -58,6 +70,7 @@ export interface TurnWire {
 
 export interface TurnHost {
   readonly queue: QueuePolicy
+  readonly steering?: SteeringPolicy
   steps(text: string): readonly Step[]
   reserve?(text: string): Promise<readonly Step[]>
   fixtureTool?(session: MockSession, tool: ToolStep, signal: AbortSignal): Promise<"end_turn" | "cancelled" | void>
@@ -125,6 +138,7 @@ export class MockSession {
   private readonly failures = new Map<number, Failure>()
   private readonly usages = new Map<number, JsonObject>()
   private incoming: string | undefined
+  private readonly steers = new Map<number, string>()
 
   constructor(
     readonly id: string,
@@ -139,6 +153,15 @@ export class MockSession {
   prompt(text: string): void {
     this.incoming = text
     this.dispatch({ kind: "prompt" })
+  }
+
+  /** A message sent into the running turn; the answer is decided at once. */
+  steer(text: string): SteerAnswer {
+    this.steers.set(this.state.nextSteer, text)
+    const effects = this.dispatch({ kind: "steer" })
+    const answered = effects.find((effect) => effect.kind === "steered")
+    if (answered?.kind !== "steered") throw new Error("a steer was not answered")
+    return answered.answer
   }
 
   cancel(): readonly number[] {
@@ -159,7 +182,7 @@ export class MockSession {
   }
 
   private dispatch(event: SessionEvent): readonly Effect[] {
-    const transition = step(this.state, event, this.host.queue)
+    const transition = step(this.state, event, this.host.queue, this.host.steering)
     this.state = transition.state
     for (const effect of transition.effects) this.apply(effect)
     return transition.effects
@@ -189,6 +212,25 @@ export class MockSession {
         return
       case "asked":
       case "resume":
+        return
+      case "steered":
+        if (effect.answer !== "injected" && effect.answer !== "startedNewTurn") this.steers.delete(effect.steer)
+        return
+      case "inject": {
+        const text = this.steers.get(effect.steer) ?? ""
+        this.steers.delete(effect.steer)
+        const id = randomUUID()
+        const reply = `Steered: ${text}`
+        this.wire.messageChunk(effect.turn, "text", id, reply)
+        this.wire.messageDone(effect.turn, "text", id, reply)
+        return
+      }
+      case "adopt":
+        this.texts.set(effect.turn, this.steers.get(effect.steer) ?? "")
+        this.steers.delete(effect.steer)
+        return
+      case "forget":
+        this.steers.delete(effect.steer)
         return
       case "withdraw": {
         const ask = this.asks.get(effect.ask)
