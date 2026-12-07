@@ -1,3 +1,5 @@
+export type QueuePolicy = "refuse" | "keep" | "cancel-all"
+
 export type StopReason = "end_turn" | "cancelled" | "refusal" | "max_tokens" | "max_turn_requests"
 
 export type Phase =
@@ -81,7 +83,7 @@ function settleCurrent(state: SessionState, outcome: Outcome): Transition {
   }
 }
 
-export function step(state: SessionState, event: SessionEvent, queueing: boolean): Transition {
+export function step(state: SessionState, event: SessionEvent, queue: QueuePolicy): Transition {
   const phase = state.phase
   switch (event.kind) {
     case "prompt": {
@@ -100,7 +102,7 @@ export function step(state: SessionState, event: SessionEvent, queueing: boolean
           effects: [accepted, { kind: "start", turn }],
         }
       }
-      if (queueing) {
+      if (queue !== "refuse") {
         return { state: { ...numbered, queued: [...state.queued, turn] }, effects: [accepted] }
       }
       return {
@@ -133,22 +135,30 @@ export function step(state: SessionState, event: SessionEvent, queueing: boolean
       return { state: { ...state, phase: { kind: "awaiting-cancel", turn: event.turn } }, effects: [] }
     }
     case "cancel": {
-      if (phase.kind === "idle" || state.cancelled) return { state, effects: [] }
-      const marked = { ...state, cancelled: true }
+      if (phase.kind === "idle") return { state, effects: [] }
+      const dropped: Effect[] =
+        queue === "cancel-all"
+          ? state.queued.map((turn) => ({ kind: "settle", turn, outcome: { kind: "stopped", reason: "cancelled" } }))
+          : []
+      const kept = queue === "cancel-all" ? [] : state.queued
+      if (state.cancelled) return { state: { ...state, queued: kept }, effects: dropped }
+      const marked = { ...state, cancelled: true, queued: kept }
       if (phase.kind === "awaiting-cancel") {
-        return settleCurrent(marked, { kind: "stopped", reason: "cancelled" })
+        const ended = settleCurrent(marked, { kind: "stopped", reason: "cancelled" })
+        return { state: ended.state, effects: [...dropped, ...ended.effects] }
       }
       if (phase.kind === "asking") {
         return {
           state: { ...marked, phase: { kind: "running", turn: phase.turn } },
           effects: [
+            ...dropped,
             { kind: "withdraw", turn: phase.turn, ask: phase.ask },
             { kind: "resume", turn: phase.turn },
             { kind: "abort", turn: phase.turn },
           ],
         }
       }
-      return { state: marked, effects: [{ kind: "abort", turn: phase.turn }] }
+      return { state: marked, effects: [...dropped, { kind: "abort", turn: phase.turn }] }
     }
     case "finish": {
       if (phase.kind !== "running" || phase.turn !== event.turn) return { state, effects: [] }

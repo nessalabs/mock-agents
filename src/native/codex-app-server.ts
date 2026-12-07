@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { AgentContext, type AgentOptions } from "../engine/agent.js"
 import { type Json, type JsonObject, Peer, RpcError } from "../engine/jsonrpc.js"
+import { unifiedDiff } from "../engine/diff.js"
 import { type McpServer } from "../engine/mcp.js"
 import { UNAUTHORIZED_MESSAGE, USAGE_LIMIT_MESSAGE, turnError } from "../profiles/codex-failures.js"
 import {
@@ -70,6 +71,12 @@ function fill(value: Json, replacements: ReadonlyArray<readonly [string, string]
   return JSON.parse(text) as Json
 }
 
+const PATCH_APPLY_MS = 50
+
+function shell(script: string): string {
+  return `/bin/bash -lc '${script.split("'").join(`'\\''`)}'`
+}
+
 function now(): number {
   return Math.floor(Date.now() / 1000)
 }
@@ -91,6 +98,7 @@ interface ThreadState {
   readonly session: MockSession
   readonly wire: CodexWire
   fullAccess: boolean
+  subscribers: number
 }
 
 class CodexWire implements TurnWire {
@@ -220,7 +228,7 @@ class CodexWire implements TurnWire {
       id,
       pluginId: null,
       scriptPath: null,
-      command: `/bin/bash -lc '${script.split("'").join(`'\\''`)}'`,
+      command: shell(script),
       cwd: this.cwd,
       processId: null,
       source: "agent",
@@ -240,44 +248,69 @@ class CodexWire implements TurnWire {
     this.item(turn, "item/completed", this.commandItem(id, script, result.code === 0 ? "completed" : "failed", result))
   }
 
+  private fileChange(id: string, edits: ReadonlyArray<{ path: string; oldText: string | null; newText: string }>, status: string): JsonObject {
+    const changes = edits.map(({ path, oldText, newText }) =>
+      oldText === null
+        ? { path, kind: { type: "add" }, diff: newText }
+        : { path, kind: { type: "update", move_path: null }, diff: unifiedDiff(oldText, newText) },
+    )
+    return { type: "fileChange", id, changes, status }
+  }
+
+  editing(turn: number, id: string, path: string, oldText: string | null, newText: string): Promise<void> {
+    this.item(turn, "item/started", this.fileChange(id, [{ path, oldText, newText }], "inProgress"))
+    return new Promise((resolve) => setTimeout(resolve, PATCH_APPLY_MS))
+  }
+
   edited(turn: number, id: string, path: string, oldText: string | null, newText: string): void {
-    const change = oldText === null ? { type: "add" } : { type: "update", move_path: null }
-    const item = { type: "fileChange", id, changes: [{ path, kind: change, diff: newText }], status: "completed" }
-    this.item(turn, "item/started", { ...item, status: "inProgress" })
-    this.item(turn, "item/completed", item)
+    this.item(turn, "item/completed", this.fileChange(id, [{ path, oldText, newText }], "completed"))
+  }
+
+  private guarded(permission: PermissionStep): Array<{ path: string; oldText: string | null; newText: string }> {
+    return (permission.allow ?? []).flatMap((step) => {
+      if (step.do !== "edit") return []
+      const path = join(this.cwd, step.path)
+      return [{ path, oldText: existsSync(path) ? readFileSync(path, "utf8") : null, newText: step.newText }]
+    })
+  }
+
+  private permissionItem(id: string, permission: PermissionStep, status: string): JsonObject {
+    return permission.kind === "edit"
+      ? this.fileChange(id, this.guarded(permission), status)
+      : this.commandItem(id, permission.title, status, null)
   }
 
   permitted(turn: number, id: string, permission: PermissionStep): void {
-    this.item(turn, "item/started", this.commandItem(id, permission.title, "inProgress", null))
+    this.item(turn, "item/started", this.permissionItem(id, permission, "inProgress"))
   }
 
   ask(turn: number, id: string, permission: PermissionStep): { handle: number; answer: Promise<Answer> } {
-    this.item(turn, "item/started", this.commandItem(id, permission.title, "inProgress", null))
-    const request = this.peer.request("item/commandExecution/requestApproval", {
-      kind: "command",
-      threadId: this.threadId,
-      turnId: this.turnId(turn),
-      itemId: id,
-      startedAtMs: Date.now(),
-      environmentId: "local",
-      reason: permission.title,
-      command: `/bin/bash -lc '${permission.title}'`,
-      cwd: this.cwd,
-      commandActions: [{ type: "unknown", command: permission.title }],
-      availableDecisions: ["accept", "decline", "cancel"],
-    })
+    this.item(turn, "item/started", this.permissionItem(id, permission, "inProgress"))
+    const common = { threadId: this.threadId, turnId: this.turnId(turn), itemId: id, startedAtMs: Date.now(), reason: permission.title }
+    const request =
+      permission.kind === "edit"
+        ? this.peer.request("item/fileChange/requestApproval", common)
+        : this.peer.request("item/commandExecution/requestApproval", {
+            ...common,
+            kind: "command",
+            environmentId: "local",
+            command: shell(permission.title),
+            cwd: this.cwd,
+            commandActions: [{ type: "unknown", command: permission.title }],
+            availableDecisions: ["accept", "decline", "cancel"],
+          })
     const answer = request.result.then((value): Answer => {
       this.notify("serverRequest/resolved", { threadId: this.threadId, requestId: request.id })
       const decision = object(value)["decision"]
-      if (decision === "accept" || (typeof decision === "object" && decision !== null)) return "allow"
+      if (decision === "accept" || decision === "acceptForSession" || (typeof decision === "object" && decision !== null)) return "allow"
       if (decision === "decline") return "deny"
       return "cancelled"
     })
     return { handle: request.id, answer }
   }
 
-  answered(turn: number, id: string, permission: PermissionStep, answer: "allow" | "deny"): void {
-    this.item(turn, "item/completed", this.commandItem(id, permission.title, answer === "allow" ? "completed" : "declined", null))
+  answered(turn: number, id: string, permission: PermissionStep, answer: Answer): void {
+    this.item(turn, "item/completed", this.permissionItem(id, permission, answer === "allow" ? "completed" : "declined"))
   }
 
   withdraw(handle: number): void {
@@ -370,7 +403,7 @@ export class CodexAppServer {
     handle("thread/resume", (params) => this.startThread(params, String(params["threadId"] ?? "")))
     handle("turn/start", (params) => this.startTurn(params))
     handle("turn/interrupt", (params) => this.interrupt(params))
-    handle("thread/unsubscribe", () => ({}))
+    handle("thread/unsubscribe", (params) => this.unsubscribe(params))
     peer.onClose(() => void this.shutdown())
   }
 
@@ -415,15 +448,17 @@ export class CodexAppServer {
     if (!existing) {
       const wire = new CodexWire(this.peer, id, cwd)
       const host: TurnHost = {
-        queueing: false,
+        queue: "refuse",
         steps: (text) => this.context.steps(text),
         loginFailure: () => this.context.loginFailure(),
         fullAccess: () => this.threads.get(id)?.fullAccess ?? false,
         exit: (code) => this.options.exit(code),
       }
       const session = new MockSession(id, cwd, serversFrom(object(params["config"])), host, wire)
-      this.threads.set(id, { id, session, wire, fullAccess: false })
+      this.threads.set(id, { id, session, wire, fullAccess: false, subscribers: 0 })
     }
+    const state = this.threads.get(id)
+    if (state) state.subscribers += 1
     const result = object(this.filled(this.recording.result("thread/start"), cwd, id))
     const thread = object(result["thread"])
     const stamp = now()
@@ -440,14 +475,17 @@ export class CodexAppServer {
 
   private startTurn(params: JsonObject): Json {
     const thread = this.thread(params)
-    thread.fullAccess = params["approvalPolicy"] === "never"
     const input = Array.isArray(params["input"]) ? params["input"] : []
     const text = input
       .map((block) => object(block))
       .filter((block) => block["type"] === "text")
       .map((block) => String(block["text"] ?? ""))
       .join("\n")
-    if (thread.session.current() !== undefined) throw new RpcError(-32600, "a turn is already running on this thread")
+    const running = thread.session.current()
+    if (running !== undefined) {
+      return { turn: { id: thread.wire.turnId(running), items: [], itemsView: "notLoaded", status: "inProgress", error: null, startedAt: null, completedAt: null, durationMs: null } }
+    }
+    thread.fullAccess = params["approvalPolicy"] === "never"
     const turnId = thread.wire.nextTurnId()
     thread.session.prompt(text)
     return { turn: { id: turnId, items: [], itemsView: "notLoaded", status: "inProgress", error: null, startedAt: null, completedAt: null, durationMs: null } }
@@ -458,6 +496,17 @@ export class CodexAppServer {
     const current = thread.session.current()
     if (current !== undefined && thread.wire.turnId(current) === String(params["turnId"] ?? "")) thread.session.cancel()
     return {}
+  }
+
+  private async unsubscribe(params: JsonObject): Promise<Json> {
+    const thread = this.threads.get(String(params["threadId"] ?? ""))
+    if (!thread) return { status: "notLoaded" }
+    thread.subscribers -= 1
+    if (thread.subscribers > 0) return { status: "unsubscribed" }
+    this.threads.delete(thread.id)
+    await thread.session.close()
+    this.peer.notify("thread/closed", { threadId: thread.id })
+    return { status: "unsubscribed" }
   }
 
   private async shutdown(): Promise<void> {

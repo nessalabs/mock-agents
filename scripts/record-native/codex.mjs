@@ -20,6 +20,7 @@ const CASES = {
   "mcp-tool": { prompt: "call echo", mcp: true, mode: "agent-full-access", replies: [{ items: [{ call: { namespace: "mcp__echo", name: "say", arguments: { word: "hi" } } }] }, { items: [{ text: "Echoed." }] }] },
   "approval": { prompt: "write a file", mode: "read-only", replies: [{ items: [{ call: { name: "exec_command", arguments: { cmd: "touch made.txt", sandbox_permissions: "require_escalated", justification: "make a file" } } }] }, { items: [{ text: "Made." }] }] },
   "cancel": { prompt: "wait", cancelAfterMs: 1500, replies: [{ hang: true }] },
+  "busy": { prompt: "wait", secondPromptAfterMs: 1500, replies: [{ hang: true }, { items: [{ text: "Second." }] }] },
   "usage-limit": { prompt: "hit the limit", replies: [{ status: 429, body: { error: { type: "usage_limit_reached", message: "The usage limit has been reached", plan_type: "plus", resets_in_seconds: 3600 } } }] },
   "unauthorized": { prompt: "expired", replies: [{ status: 401, body: { error: { message: "Your authentication token has expired.", type: "invalid_request_error", code: "token_expired" } } }] },
 }
@@ -63,6 +64,9 @@ async function record(name, spec) {
   const sessionId = opened.result.sessionId
   if (spec.mode) await call("session/set_mode", { sessionId, modeId: spec.mode })
   const prompt = call("session/prompt", { sessionId, prompt: [{ type: "text", text: spec.prompt }] })
+  const second = spec.secondPromptAfterMs
+    ? new Promise((resolve) => setTimeout(() => resolve(call("session/prompt", { sessionId, prompt: [{ type: "text", text: "second" }] })), spec.secondPromptAfterMs)).then((r) => { console.log("second", JSON.stringify(r).slice(0, 200)); return r })
+    : undefined
   if (spec.cancelAfterMs) setTimeout(() => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } })}\n`), spec.cancelAfterMs)
   const ended = await Promise.race([prompt, new Promise((resolve) => setTimeout(() => resolve({ timeout: true }), 30000))])
   child.stdin.end()

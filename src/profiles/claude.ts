@@ -19,7 +19,7 @@ export const claude: Profile = {
   adapter: { name: "@agentclientprotocol/claude-agent-acp", version: "0.76.0" },
   recorded: { initialize: true, sessionNew: true },
   account: { variable: "CLAUDE_CONFIG_DIR", fallback: ".claude", file: ".credentials.json" },
-  promptQueueing: true,
+  promptQueue: "cancel-all",
   sessionNewNeedsLogin: false,
   fullAccessMode: "bypassPermissions",
   initialize: () => clone(resultOf(frames, 1)),
@@ -32,5 +32,6 @@ export const claude: Profile = {
       .map((frame) => replaceSessionId(frame["params"] ?? {}, RECORDED_SESSION, sessionId) as JsonObject),
   signInExpired: acpFailure("sign-in-expired"),
   usageLimit: acpFailure("usage-limit"),
+  permissionShowsOldText: false,
   failureText: (kind) => (kind === "usage-limit" || kind === "sign-in-expired" ? FAILURES[kind].text : undefined),
 }

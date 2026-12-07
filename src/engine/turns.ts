@@ -6,7 +6,7 @@ import type { Step } from "../fixtures/scenario.js"
 import type { Json, JsonObject } from "./jsonrpc.js"
 import type { McpServer } from "./mcp.js"
 import { McpClients } from "./mcp.js"
-import { type Effect, type Outcome, type SessionEvent, type SessionState, type StopReason, initialSession, mayEmit, step } from "./session.js"
+import { type Effect, type Outcome, type QueuePolicy, type SessionEvent, type SessionState, type StopReason, initialSession, mayEmit, step } from "./session.js"
 
 export type { StopReason }
 
@@ -34,26 +34,29 @@ export interface CommandResult {
   readonly stderr: string
 }
 
+export type Finished = void | Promise<void>
+
 export interface TurnWire {
   accepted(turn: number): void
   begin(turn: number, text: string): void
   messageChunk(turn: number, kind: "text" | "thought", id: string, chunk: string): void
   messageDone(turn: number, kind: "text" | "thought", id: string, text: string): void
-  plan(turn: number, entries: readonly Json[]): void
+  plan(turn: number, entries: readonly Json[]): Finished
   toolStarted(turn: number, id: string, tool: ToolStep): void
-  toolDone(turn: number, id: string, tool: ToolStep, status: string, output: string | undefined, result: JsonObject | undefined): void
+  toolDone(turn: number, id: string, tool: ToolStep, status: string, output: string | undefined, result: JsonObject | undefined): Finished
   commandStarted(turn: number, id: string, script: string, title: string): void
-  commandDone(turn: number, id: string, script: string, result: CommandResult): void
-  edited(turn: number, id: string, path: string, oldText: string | null, newText: string): void
+  commandDone(turn: number, id: string, script: string, result: CommandResult): Finished
+  editing(turn: number, id: string, path: string, oldText: string | null, newText: string): Finished
+  edited(turn: number, id: string, path: string, oldText: string | null, newText: string): Finished
   permitted(turn: number, id: string, permission: PermissionStep): void
   ask(turn: number, id: string, permission: PermissionStep): { readonly handle: number; readonly answer: Promise<Answer> }
-  answered(turn: number, id: string, permission: PermissionStep, answer: "allow" | "deny"): void
+  answered(turn: number, id: string, permission: PermissionStep, answer: Answer): Finished
   withdraw(handle: number): void
   settled(turn: number, settled: Settled): void
 }
 
 export interface TurnHost {
-  readonly queueing: boolean
+  readonly queue: QueuePolicy
   steps(text: string): readonly Step[]
   loginFailure(): Failure | undefined
   fullAccess(session: MockSession): boolean
@@ -139,6 +142,10 @@ export class MockSession {
     this.dispatch({ kind: "cancel" })
   }
 
+  queued(): readonly number[] {
+    return this.state.queued
+  }
+
   current(): number | undefined {
     const phase = this.state.phase
     return phase.kind === "idle" ? undefined : phase.turn
@@ -150,7 +157,7 @@ export class MockSession {
   }
 
   private dispatch(event: SessionEvent): void {
-    const transition = step(this.state, event, this.host.queueing)
+    const transition = step(this.state, event, this.host.queue)
     this.state = transition.state
     for (const effect of transition.effects) this.apply(effect)
   }
@@ -217,6 +224,24 @@ export class MockSession {
     if (!mayEmit(this.state, turn)) throw new TurnCancelled()
   }
 
+  private async finished(turn: number, done: Finished, signal: AbortSignal): Promise<void> {
+    if (done !== undefined) {
+      await new Promise<void>((resolve, reject) => {
+        if (signal.aborted) {
+          reject(new TurnCancelled())
+          return
+        }
+        const stop = (): void => reject(new TurnCancelled())
+        signal.addEventListener("abort", stop, { once: true })
+        void done.then(() => {
+          signal.removeEventListener("abort", stop)
+          resolve()
+        })
+      })
+    }
+    this.guard(turn)
+  }
+
   private async run(turn: number, signal: AbortSignal): Promise<void> {
     const text = this.texts.get(turn) ?? ""
     try {
@@ -264,7 +289,7 @@ export class MockSession {
           break
         }
         case "plan":
-          this.wire.plan(turn, current.entries)
+          await this.finished(turn, this.wire.plan(turn, current.entries), signal)
           break
         case "tool":
           await this.tool(turn, current, signal, saved)
@@ -278,9 +303,11 @@ export class MockSession {
         case "edit": {
           const path = inside(this.cwd, current.path)
           const oldText = current.oldText !== undefined ? current.oldText : existsSync(path) ? readFileSync(path, "utf8") : null
+          const id = `call_${randomUUID()}`
+          await this.finished(turn, this.wire.editing(turn, id, path, oldText, current.newText), signal)
           mkdirSync(dirname(path), { recursive: true })
           writeFileSync(path, current.newText)
-          this.wire.edited(turn, `call_${randomUUID()}`, path, oldText, current.newText)
+          await this.finished(turn, this.wire.edited(turn, id, path, oldText, current.newText), signal)
           break
         }
         case "run":
@@ -336,14 +363,14 @@ export class MockSession {
       }
     }
     this.guard(turn)
-    this.wire.toolDone(turn, id, current, status, output, result)
+    await this.finished(turn, this.wire.toolDone(turn, id, current, status, output, result), signal)
   }
 
   private async permission(turn: number, current: PermissionStep, signal: AbortSignal): Promise<readonly Step[]> {
     const id = `call_${randomUUID()}`
     if (this.host.fullAccess(this)) {
       this.wire.permitted(turn, id, current)
-      this.wire.answered(turn, id, current, "allow")
+      await this.finished(turn, this.wire.answered(turn, id, current, "allow"), signal)
       return current.allow ?? []
     }
     this.dispatch({ kind: "ask", turn })
@@ -358,7 +385,7 @@ export class MockSession {
     this.asks.delete(ask)
     this.dispatch({ kind: "answer", turn, ask })
     if (signal.aborted || !mayEmit(this.state, turn)) throw new TurnCancelled()
-    if (answer === "allow" || answer === "deny") this.wire.answered(turn, id, current, answer)
+    await this.finished(turn, this.wire.answered(turn, id, current, answer), signal)
     if (answer === "allow") return current.allow ?? []
     if (answer === "deny") return current.deny ?? []
     if (!current.cancelled) throw new TurnCancelled()
@@ -395,6 +422,6 @@ export class MockSession {
     if (signal.aborted) throw new TurnCancelled()
     if (current.save) saved[current.save] = { ...result }
     this.guard(turn)
-    this.wire.commandDone(turn, id, current.script, result)
+    await this.finished(turn, this.wire.commandDone(turn, id, current.script, result), signal)
   }
 }

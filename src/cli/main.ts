@@ -166,7 +166,8 @@ export function main(agent: string, argv: string[], io: Io = defaultIo): number 
     })
     return "serving"
   }
-  if (profile.agent === "claude" && argv.includes("--output-format") && argv.includes("--input-format")) {
+  const flag = (name: string): boolean => argv.some((arg) => arg === name || arg.startsWith(`${name}=`))
+  if (profile.agent === "claude" && flag("--output-format") && flag("--input-format")) {
     serveClaudeStreamJson(
       { profile, scenario: DEFAULT_SCENARIO, env: io.env, exit: (code) => process.exit(code), ...nativeOptions(io.env) },
       argv,

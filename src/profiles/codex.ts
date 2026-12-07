@@ -17,7 +17,7 @@ export const codex: Profile = {
   adapter: { name: "@agentclientprotocol/codex-acp", version: "1.12.0" },
   recorded: { initialize: true, sessionNew: false },
   account: { variable: "CODEX_HOME", fallback: ".codex", file: "auth.json" },
-  promptQueueing: false,
+  promptQueue: "keep",
   sessionNewNeedsLogin: true,
   fullAccessMode: "agent-full-access",
   initialize: () => clone(resultOf(frames, 1)),
@@ -63,6 +63,8 @@ export const codex: Profile = {
   sessionNotifications: () => [],
   signInExpired: acpFrame(UNAUTHORIZED_MESSAGE, "unauthorized"),
   usageLimit: acpFrame(USAGE_LIMIT_MESSAGE, "usageLimitExceeded"),
+  mcpToolKind: "execute",
+  rejectCancels: (kind) => kind === "edit",
   failureText: (kind) =>
     kind === "usage-limit" ? `${USAGE_LIMIT_MESSAGE}\n\n` : kind === "sign-in-expired" ? `${UNAUTHORIZED_MESSAGE}\n\n` : undefined,
 }

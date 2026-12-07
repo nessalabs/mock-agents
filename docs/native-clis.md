@@ -59,10 +59,40 @@ the Agent SDK's published TypeScript types.
    what `claude-agent-acp` reports with the same turns played by `mock-claude`.
    It skips where the SDK's platform package is missing.
 
-What the differential test found and fixed in the ACP mocks: Codex and Claude
-failures now carry the adapter's real message and data and are also sent as
-message text; a permission item completes or is declined once answered; the
-auth status shapes match what each adapter reports.
+What the differential test found and fixed in the ACP mocks and the native
+mocks:
+
+- Codex and Claude failures carry the adapter's real message and data and are
+  also sent as message text.
+- A permission item completes or is declined once answered. Rejecting a Codex
+  file change cancels the turn, because `codex-acp` offers only "cancel" as
+  the reject option there.
+- Auth status shapes match what each adapter reports.
+- Claude's adapter cancels queued prompts on `session/cancel`, while the
+  Claude CLI keeps them and reports them in `still_queued`; Codex's adapter
+  keeps them. The session reducer now takes a queue policy (`refuse`, `keep`,
+  `cancel-all`), model-checked with two more negative controls.
+- Claude Code replays a queued prompt when it starts, not when it arrives, and
+  reports each prompt's fate with `command_lifecycle` frames; an API message
+  stays open across text blocks and closes at a tool call or the turn's end.
+- Claude's PostToolUse hook follows the tool result, and a Write over an
+  existing file carries its patch, so the adapter shows the real diff.
+- Codex shows MCP tool calls as `execute`, edits as `fileChange` items with a
+  unified diff for updates, and file-change approvals through
+  `item/fileChange/requestApproval`.
+
+The tool comparison covers each tool's final status, kind and diffs; a second
+negative control changes an edit's text and a tool's kind.
+
+Two waits in the native mocks stand in for work the real CLIs do: 20 ms before
+Claude's PostToolUse hook and 50 ms between a Codex `fileChange` starting and
+the file being written. Both adapters read state asynchronously at those
+points.
+
+Open: a second Codex prompt sent while a turn runs. The real app-server
+answers `turn/start` with the running turn's id (recorded in `busy.jsonl`),
+and the mock does the same; `codex-acp` then never answers the first ACP
+prompt. That test is skipped until it is checked against a real turn.
 
 Not modelled yet: the real CLIs ask before a Bash or MCP tool in their default
 mode, and one item is both asked and run; a scenario's `permission` step is a

@@ -24,7 +24,7 @@ export const antigravity: Profile = {
   adapter: { name: "Antigravity ACP Server", version: VERSION },
   recorded: { initialize: false, sessionNew: false },
   account: { variable: "HOME", fallback: "", file: ".antigravity-mock/login.json" },
-  promptQueueing: false,
+  promptQueue: "refuse",
   sessionNewNeedsLogin: true,
   fullAccessMode: null,
   initialize: (): JsonObject => ({

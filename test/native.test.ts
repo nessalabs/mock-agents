@@ -31,6 +31,8 @@ type Decision = "allow" | "deny"
 
 interface Prompt {
   readonly text: string
+  readonly queue?: string
+  readonly close?: true
   readonly decision?: Decision
   readonly cancelAfter?: string
 }
@@ -40,10 +42,16 @@ interface Played {
   readonly outcomes: Outcome[]
 }
 
+interface Tool {
+  status: string
+  kind: string
+  diffs: string[]
+}
+
 interface Outcome {
   readonly message: string
   readonly thought: string
-  readonly tools: string[]
+  readonly tools: Tool[]
   readonly stop: string
 }
 
@@ -108,7 +116,7 @@ async function play(
     const status = params["authStatus"] ?? null
     if (JSON.stringify(auth.at(-1)) !== JSON.stringify(status)) auth.push(status)
   })
-  let current = { message: "", thought: "", tools: new Map<string, string>() }
+  let current = { message: "", thought: "", tools: new Map<string, Tool>() }
   let decision: Decision = "allow"
   let cancelAfter: string | undefined
   let sessionId = ""
@@ -119,8 +127,20 @@ async function play(
     if (kind === "agent_thought_chunk") current.thought += textOf(update)
     if (kind === "tool_call" || kind === "tool_call_update") {
       const id = String(update["toolCallId"])
-      const status = typeof update["status"] === "string" ? update["status"] : (current.tools.get(id) ?? "pending")
-      current.tools.set(id, status)
+      const tool = current.tools.get(id) ?? { status: "pending", kind: "", diffs: [] }
+      if (typeof update["status"] === "string") tool.status = update["status"]
+      if (typeof update["kind"] === "string") tool.kind = update["kind"]
+      if (Array.isArray(update["content"])) {
+        const diffs = update["content"]
+          .map((item) => item as JsonObject)
+          .filter((item) => item["type"] === "diff")
+          .map((item) => {
+            const trim = (text: Json | undefined): string => (typeof text === "string" ? text.replace(/\n$/, "") : "null")
+            return `${String(item["path"]).split("/").pop()}: ${trim(item["oldText"])} -> ${trim(item["newText"])}`
+          })
+        if (diffs.length > 0) tool.diffs = diffs
+      }
+      current.tools.set(id, tool)
     }
     if (cancelAfter !== undefined && current.message.includes(cancelAfter)) {
       cancelAfter = undefined
@@ -138,19 +158,20 @@ async function play(
     const opened = (await peer.request("session/new", { cwd, mcpServers }).result) as JsonObject
     sessionId = String(opened["sessionId"])
     for (const prompt of prompts) {
-      current = { message: "", thought: "", tools: new Map() }
+      current = { message: "", thought: "", tools: new Map<string, Tool>() }
       decision = prompt.decision ?? "allow"
       cancelAfter = prompt.cancelAfter
-      let stop: string
-      try {
-        const result = (await peer.request("session/prompt", {
-          sessionId,
-          prompt: [{ type: "text", text: prompt.text }],
-        }).result) as JsonObject
-        stop = String(result["stopReason"])
-      } catch (error) {
-        stop = failureOf(error)
+      const ask = (text: string): Promise<string> =>
+        peer
+          .request("session/prompt", { sessionId, prompt: [{ type: "text", text }] })
+          .result.then((result) => String((result as JsonObject)["stopReason"]), failureOf)
+      if (prompt.close) {
+        await peer.request("session/close", { sessionId }).result
+        continue
       }
+      const first = ask(prompt.text)
+      const queued = prompt.queue === undefined ? undefined : ask(prompt.queue)
+      const stop = queued === undefined ? await first : `${await first}, then ${await queued}`
       outcomes.push({ message: current.message, thought: current.thought, tools: [...current.tools.values()], stop })
     }
     await new Promise((resolve) => setTimeout(resolve, 50))
@@ -183,7 +204,8 @@ for (const agent of ["codex", "claude"] as const) {
     assert.deepEqual(native, direct)
     assert.equal(direct.outcomes[0]?.thought, "Looking at the folder first.")
     assert.equal(direct.outcomes[1]?.message, "Saved.")
-    assert.equal(direct.outcomes[2]?.message, "Left it alone.")
+    assert.equal(direct.outcomes[2]?.message, agent === "codex" ? "" : "Left it alone.")
+    if (agent === "codex") assert.equal(direct.outcomes[2]?.stop, "cancelled")
     assert.equal(direct.outcomes[3]?.stop, "cancelled")
     assert.equal(direct.outcomes[4]?.message, "Mock reply.")
     if (agent === "claude") assert.deepEqual(direct.auth.at(-1), { kind: "account", label: "Claude Max", account: { plan: "max", email: "mock@example.com" } })
@@ -210,7 +232,59 @@ for (const agent of ["codex", "claude"] as const) {
     const servers = [{ name: "echo", command: process.execPath, args: [fixture("echo-mcp.mjs")], env: [] }]
     const [direct, native] = await bothRoutes(agent, scenario, [{ text: "go" }], servers)
     assert.deepEqual(native, direct)
-    assert.deepEqual(direct.outcomes[0]?.tools, ["completed"])
+    assert.deepEqual(direct.outcomes[0]?.tools, [{ status: "completed", kind: agent === "codex" ? "execute" : "other", diffs: [] }])
+  })
+
+  test(`${agent}: creating and then changing a file shows the same diffs`, async () => {
+    const scenario = {
+      turns: [
+        {
+          steps: [
+            { do: "edit", path: "NOTES.md", newText: "# Notes\n" },
+            { do: "edit", path: "NOTES.md", newText: "# Notes\nmore\n" },
+            { do: "end" },
+          ],
+        },
+      ],
+    }
+    const [direct, native] = await bothRoutes(agent, scenario, [{ text: "go" }])
+    assert.deepEqual(native, direct)
+    assert.deepEqual(
+      direct.outcomes[0]?.tools.map((tool) => tool.diffs),
+      [["NOTES.md: null -> # Notes"], ["NOTES.md: # Notes -> # Notes\nmore"]],
+    )
+  })
+
+  test(`${agent}: a prompt sent while a turn runs, then a cancel, ends the same way`, { skip: agent === "codex" && "codex-acp leaves the first prompt open; see docs/native-clis.md" }, async () => {
+    const [direct, native] = await bothRoutes(agent, JSON.parse(tour) as Json, [{ text: "wait", queue: "hello", cancelAfter: "Working..." }, { text: "hello" }])
+    assert.deepEqual(native, direct)
+  })
+
+  test(`${agent}: a closed session takes no more prompts on either route`, async () => {
+    const [direct, native] = await bothRoutes(agent, JSON.parse(tour) as Json, [{ text: "hello" }, { text: "", close: true }, { text: "hello" }])
+    assert.equal(direct.outcomes.length, 2)
+    assert.match(direct.outcomes[1]?.stop ?? "", /^error /)
+    assert.match(native.outcomes[1]?.stop ?? "", /^error /)
+  })
+
+  test(`${agent}: the comparison notices a different edit or tool kind`, async () => {
+    const edit = (newText: string, kind: string): Json => ({
+      turns: [
+        {
+          steps: [
+            { do: "edit", path: "NOTES.md", newText },
+            { do: "tool", title: "Look", kind, call: { server: "echo", tool: "say", arguments: { word: "hi" } } },
+            { do: "end" },
+          ],
+        },
+      ],
+    })
+    const servers = [{ name: "echo", command: process.execPath, args: [fixture("echo-mcp.mjs")], env: [] }]
+    const base = await play(agent, "native", edit("a\n", "read"), [{ text: "go" }], folder("cwd"), servers)
+    const otherText = await play(agent, "native", edit("b\n", "read"), [{ text: "go" }], folder("cwd"), servers)
+    const otherKind = await play(agent, "direct", edit("a\n", "search"), [{ text: "go" }], folder("cwd"), servers)
+    assert.notDeepEqual(otherText.outcomes, base.outcomes)
+    assert.notDeepEqual(otherKind.outcomes, (await play(agent, "direct", edit("a\n", "read"), [{ text: "go" }], folder("cwd"), servers)).outcomes)
   })
 
   test(`${agent}: the comparison notices when the two routes play different scenarios`, async () => {

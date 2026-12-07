@@ -85,5 +85,6 @@ export function systemInit(cwd: string, args: { readonly mcpServers: readonly { 
     skills: [],
     plugins: [],
     analytics_disabled: true,
+    capabilities: ["msg_lifecycle_v1"],
   }
 }

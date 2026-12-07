@@ -5,10 +5,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import * as real from "../src/engine/session.js"
-import type { Outcome, SessionEvent, SessionState, Transition } from "../src/engine/session.js"
+import type { Outcome, QueuePolicy, SessionEvent, SessionState, Transition } from "../src/engine/session.js"
 
 type Machine = {
-  step: (state: SessionState, event: SessionEvent, queueing: boolean) => Transition
+  step: (state: SessionState, event: SessionEvent, queue: QueuePolicy) => Transition
   currentTurn: (state: SessionState) => number | undefined
   mayEmit: (state: SessionState, turn: number) => boolean
   initialSession: SessionState
@@ -37,7 +37,7 @@ function events(): SessionEvent[] {
   return all
 }
 
-function check(m: Machine, world: World, queueing: boolean): void {
+function check(m: Machine, world: World, queue: QueuePolicy): void {
   const { state, settled } = world
   const current = m.currentTurn(state)
   const issued = TURNS.filter((turn) => turn < state.nextTurn)
@@ -53,7 +53,7 @@ function check(m: Machine, world: World, queueing: boolean): void {
   }
   if (state.closed) assert.deepEqual(state.queued, [], "a closed session queues nothing")
   if (state.cancelled) assert.notEqual(state.phase.kind, "asking", "a cancelled turn has no open ask")
-  if (!queueing) assert.deepEqual(state.queued, [], "a session without queueing never queues")
+  if (queue === "refuse") assert.deepEqual(state.queued, [], "a session without queueing never queues")
   if (state.phase.kind === "idle") {
     assert.equal(state.cancelled, false, "an idle session carries no cancel mark")
     assert.deepEqual(state.queued, [], "an idle session has nothing queued")
@@ -64,9 +64,9 @@ function check(m: Machine, world: World, queueing: boolean): void {
   }
 }
 
-function advance(m: Machine, world: World, event: SessionEvent, queueing: boolean): World {
+function advance(m: Machine, world: World, event: SessionEvent, queue: QueuePolicy): World {
   const before = m.currentTurn(world.state)
-  const transition = m.step(world.state, event, queueing)
+  const transition = m.step(world.state, event, queue)
   const settled: Record<number, Outcome> = { ...world.settled }
   const starts: number[] = []
   for (const effect of transition.effects) {
@@ -101,16 +101,23 @@ function advance(m: Machine, world: World, event: SessionEvent, queueing: boolea
   if (event.kind === "answer" && !transition.effects.some((effect) => effect.kind === "resume")) {
     assert.deepEqual(transition.state, world.state, "a stale answer changes nothing")
   }
+  if (event.kind === "cancel" && queue === "cancel-all") {
+    assert.deepEqual(transition.state.queued, [], "a cancel that cancels everything leaves nothing queued")
+  }
+  if (event.kind === "cancel" && before !== undefined && queue === "keep") {
+    for (const turn of world.state.queued) assert.ok(!(turn in settled), `a cancel keeps queued turn ${turn}`)
+  }
+  const droppedByCancel = event.kind === "cancel" && before !== undefined && queue === "cancel-all" ? world.state.queued : []
   const cancelMarked =
     event.kind === "cancel" && before !== undefined && transition.state.cancelled
-      ? [...world.cancelMarked, before]
+      ? [...world.cancelMarked, before, ...droppedByCancel]
       : event.kind === "cancel" && before !== undefined && before in settled && !(before in world.settled)
-        ? [...world.cancelMarked, before]
-        : [...world.cancelMarked]
+        ? [...world.cancelMarked, before, ...droppedByCancel]
+        : [...world.cancelMarked, ...droppedByCancel]
   return { state: transition.state, settled, cancelMarked }
 }
 
-function explore(m: Machine, queueing: boolean): void {
+function explore(m: Machine, queue: QueuePolicy): void {
   let frontier: World[] = [{ state: m.initialSession, settled: {}, cancelMarked: [] }]
   const seen = new Set<string>()
   let explored = 0
@@ -121,12 +128,12 @@ function explore(m: Machine, queueing: boolean): void {
     for (const world of frontier) {
       for (const event of events()) {
         if (event.kind === "prompt" && world.state.nextTurn > MAX_PROMPTS) continue
-        const after = advance(m, world, event, queueing)
-        check(m, after, queueing)
+        const after = advance(m, world, event, queue)
+        check(m, after, queue)
         if (Object.values(after.settled).some((o) => o.kind === "stopped" && o.reason === "cancelled")) {
           sawSettledCancelled = true
         }
-        if (queueing && m.currentTurn(after.state) === 2 && after.settled[1] !== undefined) sawQueuedStart = true
+        if (queue === "keep" && m.currentTurn(after.state) === 2 && after.settled[1] !== undefined) sawQueuedStart = true
         const key = JSON.stringify(after)
         if (seen.has(key)) continue
         seen.add(key)
@@ -138,65 +145,79 @@ function explore(m: Machine, queueing: boolean): void {
   }
   assert.ok(explored > 1000, `explored ${explored} states`)
   assert.ok(sawSettledCancelled, "some path settles a turn as cancelled")
-  if (queueing) assert.ok(sawQueuedStart, "some path starts a queued turn")
+  if (queue === "keep") assert.ok(sawQueuedStart, "some path starts a queued turn")
 }
 
-for (const queueing of [false, true]) {
-  test(`every reachable session state keeps the turn rules (queueing ${queueing})`, () => {
-    explore(real, queueing)
+for (const queue of ["refuse", "keep", "cancel-all"] as const) {
+  test(`every reachable session state keeps the turn rules (queue ${queue})`, () => {
+    explore(real, queue)
   })
 }
 
 const compiled = fileURLToPath(new URL("../src/engine/session.js", import.meta.url))
 
-const CONTROLS: Array<{ name: string; from: string; to: string; queueing: boolean; rule: RegExp }> = [
+const CONTROLS: Array<{ name: string; from: string; to: string; queue: QueuePolicy; rule: RegExp }> = [
   {
     name: "a finished turn reports end_turn although it was cancelled",
     from: 'const reason = state.cancelled ? "cancelled" : event.reason',
     to: "const reason = event.reason",
-    queueing: false,
+    queue: "refuse",
     rule: /cancelled turn \d/,
   },
   {
     name: "a session that does not queue queues a second prompt anyway",
-    from: "if (queueing)",
+    from: 'if (queue !== "refuse")',
     to: "if (true)",
-    queueing: false,
+    queue: "refuse",
     rule: /a session without queueing never queues/,
   },
   {
     name: "a cancel while asking leaves the ask open",
     from: 'if (phase.kind === "asking") {',
     to: "if (false) {",
-    queueing: false,
+    queue: "refuse",
     rule: /a cancelled turn has no open ask/,
   },
   {
     name: "a close drops queued prompts without answering them",
     from: "const refusals = state.queued.map(",
     to: "const refusals = [].map(",
-    queueing: true,
+    queue: "keep",
     rule: /must be exactly one of current, queued or settled/,
+  },
+  {
+    name: "a cancel that should cancel queued prompts leaves them queued",
+    from: 'const kept = queue === "cancel-all" ? [] : state.queued',
+    to: "const kept = state.queued",
+    queue: "cancel-all",
+    rule: /a cancel that cancels everything leaves nothing queued|must be exactly one of current, queued or settled/,
+  },
+  {
+    name: "a cancel that should keep queued prompts cancels them",
+    from: 'const dropped = queue === "cancel-all"',
+    to: 'const dropped = queue !== "refuse"',
+    queue: "keep",
+    rule: /a cancel keeps queued turn \d|must be exactly one of current, queued or settled/,
   },
   {
     name: "a cancelled turn may still send updates",
     from: "return currentTurn(state) === turn && !state.cancelled && !state.closed",
     to: "return currentTurn(state) === turn && !state.closed",
-    queueing: false,
+    queue: "refuse",
     rule: /a cancelled turn may not emit/,
   },
   {
     name: "a cancel of a running turn does not abort its work",
-    from: 'return { state: marked, effects: [{ kind: "abort", turn: phase.turn }] }',
-    to: "return { state: marked, effects: [] }",
-    queueing: false,
+    from: 'return { state: marked, effects: [...dropped, { kind: "abort", turn: phase.turn }] }',
+    to: "return { state: marked, effects: [...dropped] }",
+    queue: "refuse",
     rule: /marking a turn cancelled aborts its work/,
   },
   {
     name: "a stale answer resumes the turn",
     from: "if (phase.kind !== \"asking\" || phase.turn !== event.turn || phase.ask !== event.ask) {",
     to: "if (phase.kind !== \"asking\" || phase.turn !== event.turn) {",
-    queueing: false,
+    queue: "refuse",
     rule: /a stale answer changes nothing|only the open ask's own answer resumes the turn/,
   },
 ]
@@ -209,21 +230,21 @@ for (const control of CONTROLS) {
     const file = join(folder, "session.mjs")
     writeFileSync(file, source.replace(control.from, control.to))
     const mutated = (await import(pathToFileURL(file).href)) as Machine
-    assert.throws(() => explore(mutated, control.queueing), { name: "AssertionError", message: control.rule })
+    assert.throws(() => explore(mutated, control.queue), { name: "AssertionError", message: control.rule })
   })
 }
 
 test("a cancel while asking withdraws the ask and the turn ends cancelled", () => {
-  let state = real.step(real.initialSession, { kind: "prompt" }, false).state
-  state = real.step(state, { kind: "ask", turn: 1 }, false).state
-  const cancelled = real.step(state, { kind: "cancel" }, false)
+  let state = real.step(real.initialSession, { kind: "prompt" }, "refuse").state
+  state = real.step(state, { kind: "ask", turn: 1 }, "refuse").state
+  const cancelled = real.step(state, { kind: "cancel" }, "refuse")
   assert.deepEqual(
     cancelled.effects.map((effect) => effect.kind),
     ["withdraw", "resume", "abort"],
   )
-  const late = real.step(cancelled.state, { kind: "answer", turn: 1, ask: 1 }, false)
+  const late = real.step(cancelled.state, { kind: "answer", turn: 1, ask: 1 }, "refuse")
   assert.deepEqual(late.state, cancelled.state)
-  const ended = real.step(cancelled.state, { kind: "finish", turn: 1, reason: "end_turn" }, false)
+  const ended = real.step(cancelled.state, { kind: "finish", turn: 1, reason: "end_turn" }, "refuse")
   assert.deepEqual(ended.effects, [
     { kind: "abort", turn: 1 },
     { kind: "settle", turn: 1, outcome: { kind: "stopped", reason: "cancelled" } },
@@ -231,15 +252,15 @@ test("a cancel while asking withdraws the ask and the turn ends cancelled", () =
 })
 
 test("a second prompt is refused without queueing and runs after the first with it", () => {
-  let refused = real.step(real.initialSession, { kind: "prompt" }, false)
-  refused = real.step(refused.state, { kind: "prompt" }, false)
+  let refused = real.step(real.initialSession, { kind: "prompt" }, "refuse")
+  refused = real.step(refused.state, { kind: "prompt" }, "refuse")
   assert.deepEqual(refused.effects, [
     { kind: "accept", turn: 2 },
     { kind: "settle", turn: 2, outcome: { kind: "refused", error: "busy" } },
   ])
-  let queued = real.step(real.initialSession, { kind: "prompt" }, true)
-  queued = real.step(queued.state, { kind: "prompt" }, true)
-  const finished = real.step(queued.state, { kind: "finish", turn: 1, reason: "end_turn" }, true)
+  let queued = real.step(real.initialSession, { kind: "prompt" }, "keep")
+  queued = real.step(queued.state, { kind: "prompt" }, "keep")
+  const finished = real.step(queued.state, { kind: "finish", turn: 1, reason: "end_turn" }, "keep")
   assert.deepEqual(finished.effects, [
     { kind: "abort", turn: 1 },
     { kind: "settle", turn: 1, outcome: { kind: "stopped", reason: "end_turn" } },

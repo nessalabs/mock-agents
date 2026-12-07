@@ -110,6 +110,7 @@ class AcpWire implements TurnWire {
     private readonly peer: Peer,
     private readonly profile: Profile,
     private readonly sessionId: string,
+    private readonly cwd: string,
   ) {}
 
   private update(update: JsonObject): void {
@@ -146,7 +147,7 @@ class AcpWire implements TurnWire {
       sessionUpdate: "tool_call",
       toolCallId: id,
       title: tool.title,
-      kind: tool.kind ?? "other",
+      kind: tool.kind ?? (tool.call ? (this.profile.mcpToolKind ?? "other") : "other"),
       status: "pending",
       ...(tool.locations ? { locations: tool.locations.map((path) => ({ path })) } : {}),
       ...(tool.call ? { rawInput: tool.call.arguments ?? {} } : {}),
@@ -189,7 +190,22 @@ class AcpWire implements TurnWire {
   }
 
   private toolCall(id: string, permission: PermissionStep): JsonObject {
-    return { toolCallId: id, title: permission.title, kind: permission.kind ?? "other", status: "pending" }
+    const diffs =
+      permission.kind === "edit"
+        ? (permission.allow ?? []).flatMap((step) => {
+            if (step.do !== "edit") return []
+            const path = join(this.cwd, step.path)
+            const current = this.profile.permissionShowsOldText === false || !existsSync(path) ? null : readFileSync(path, "utf8")
+            return [{ type: "diff", path, oldText: current, newText: step.newText }]
+          })
+        : []
+    return {
+      toolCallId: id,
+      title: permission.title,
+      kind: permission.kind ?? "other",
+      status: "pending",
+      ...(diffs.length > 0 ? { content: diffs, locations: diffs.map((diff) => ({ path: diff.path })) } : {}),
+    }
   }
 
   permitted(_turn: number, id: string, permission: PermissionStep): void {
@@ -213,13 +229,18 @@ class AcpWire implements TurnWire {
         const outcome = typeof answer === "object" && answer !== null && !Array.isArray(answer) ? answer["outcome"] : undefined
         if (typeof outcome !== "object" || outcome === null || Array.isArray(outcome)) return "cancelled"
         if (outcome["outcome"] !== "selected") return "cancelled"
-        return outcome["optionId"] === "allow_once" ? "allow" : "deny"
+        if (outcome["optionId"] === "allow_once") return "allow"
+        return this.profile.rejectCancels?.(permission.kind ?? "other") ? "cancelled" : "deny"
       }),
     }
   }
 
-  answered(_turn: number, id: string, _permission: PermissionStep, answer: "allow" | "deny"): void {
+  answered(_turn: number, id: string, _permission: PermissionStep, answer: Answer): void {
     this.update({ sessionUpdate: "tool_call_update", toolCallId: id, status: answer === "allow" ? "completed" : "failed" })
+  }
+
+  editing(): void {
+    return
   }
 
   withdraw(handle: number): void {
@@ -286,6 +307,8 @@ export class MockAgent {
     handle("session/set_config_option", (params) => this.setConfig(params))
     handle("session/prompt", (params) => this.prompt(params))
     handle("session/close", (params) => this.close(params))
+    handle("session/list", (params) => this.list(params))
+    handle("session/fork", (params) => this.fork(params))
     handle("logout", () => this.logout())
     peer.onNotification("session/cancel", (params) => this.cancel(params))
     peer.onClose(() => void this.shutdown())
@@ -329,9 +352,9 @@ export class MockAgent {
 
   private open(id: string, params: JsonObject): Live {
     const cwd = String(params["cwd"] ?? process.cwd())
-    const wire = new AcpWire(this.peer, this.profile, id)
+    const wire = new AcpWire(this.peer, this.profile, id, cwd)
     const host: TurnHost = {
-      queueing: this.profile.promptQueueing,
+      queue: this.profile.promptQueue,
       steps: (text) => this.context.steps(text),
       loginFailure: () => this.context.loginFailure(),
       fullAccess: (session) => this.profile.fullAccessMode !== null && session.mode === this.profile.fullAccessMode,
@@ -355,6 +378,21 @@ export class MockAgent {
     const later = this.profile.sessionNotifications(id)
     if (later.length > 0) setImmediate(() => later.forEach((update) => this.peer.notify("session/update", update)))
     return result
+  }
+
+  private list(params: JsonObject): Json {
+    const cwd = typeof params["cwd"] === "string" ? params["cwd"] : undefined
+    const sessions = [...this.sessions.values()]
+      .map((live) => live.session)
+      .filter((session) => cwd === undefined || session.cwd === cwd)
+      .map((session) => ({ sessionId: session.id, cwd: session.cwd }))
+    return { sessions }
+  }
+
+  private fork(params: JsonObject): Json {
+    const from = this.sessions.get(String(params["sessionId"] ?? ""))
+    if (!from) throw new RpcError(-32602, `session not found: ${String(params["sessionId"])}`)
+    return this.newSession({ ...params, cwd: params["cwd"] ?? from.session.cwd })
   }
 
   private resumeSession(params: JsonObject): Json {
