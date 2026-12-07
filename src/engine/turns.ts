@@ -47,6 +47,7 @@ export interface TurnWire {
   edited(turn: number, id: string, path: string, oldText: string | null, newText: string): void
   permitted(turn: number, id: string, permission: PermissionStep): void
   ask(turn: number, id: string, permission: PermissionStep): { readonly handle: number; readonly answer: Promise<Answer> }
+  answered(turn: number, id: string, permission: PermissionStep, answer: "allow" | "deny"): void
   withdraw(handle: number): void
   settled(turn: number, settled: Settled): void
 }
@@ -342,6 +343,7 @@ export class MockSession {
     const id = `call_${randomUUID()}`
     if (this.host.fullAccess(this)) {
       this.wire.permitted(turn, id, current)
+      this.wire.answered(turn, id, current, "allow")
       return current.allow ?? []
     }
     this.dispatch({ kind: "ask", turn })
@@ -356,6 +358,7 @@ export class MockSession {
     this.asks.delete(ask)
     this.dispatch({ kind: "answer", turn, ask })
     if (signal.aborted || !mayEmit(this.state, turn)) throw new TurnCancelled()
+    if (answer === "allow" || answer === "deny") this.wire.answered(turn, id, current, answer)
     if (answer === "allow") return current.allow ?? []
     if (answer === "deny") return current.deny ?? []
     if (!current.cancelled) throw new TurnCancelled()

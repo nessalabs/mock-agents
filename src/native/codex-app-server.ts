@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url"
 import { AgentContext, type AgentOptions } from "../engine/agent.js"
 import { type Json, type JsonObject, Peer, RpcError } from "../engine/jsonrpc.js"
 import { type McpServer } from "../engine/mcp.js"
+import { UNAUTHORIZED_MESSAGE, USAGE_LIMIT_MESSAGE, turnError } from "../profiles/codex-failures.js"
 import {
   type Answer,
   type CommandResult,
@@ -73,23 +74,15 @@ function now(): number {
   return Math.floor(Date.now() / 1000)
 }
 
-const USAGE_LIMIT_MESSAGE =
-  "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again later."
-
 function errorInfo(failure: Failure): JsonObject {
   switch (failure.kind) {
     case "usage-limit":
-      return { message: USAGE_LIMIT_MESSAGE, codexErrorInfo: "usageLimitExceeded", additionalDetails: null, misalignment: null }
+      return turnError(USAGE_LIMIT_MESSAGE, "usageLimitExceeded")
     case "sign-in-expired":
     case "auth-required":
-      return {
-        message: "unexpected status 401 Unauthorized: Your authentication token has expired. Please try signing in again.",
-        codexErrorInfo: "unauthorized",
-        additionalDetails: null,
-        misalignment: null,
-      }
+      return turnError(UNAUTHORIZED_MESSAGE, "unauthorized")
     case "fail":
-      return { message: failure.message, codexErrorInfo: "other", additionalDetails: null, misalignment: null }
+      return turnError(failure.message, "other")
   }
 }
 
@@ -281,6 +274,10 @@ class CodexWire implements TurnWire {
       return "cancelled"
     })
     return { handle: request.id, answer }
+  }
+
+  answered(turn: number, id: string, permission: PermissionStep, answer: "allow" | "deny"): void {
+    this.item(turn, "item/completed", this.commandItem(id, permission.title, answer === "allow" ? "completed" : "declined", null))
   }
 
   withdraw(handle: number): void {

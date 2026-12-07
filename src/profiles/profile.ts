@@ -25,6 +25,7 @@ export interface Profile {
   sessionNotifications(sessionId: string): JsonObject[]
   readonly signInExpired: ErrorFrame
   readonly usageLimit: ErrorFrame
+  readonly failureText?: true
 }
 
 export const AUTH_REQUIRED: ErrorFrame = { code: -32000, message: "Authentication required" }

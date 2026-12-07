@@ -1,5 +1,6 @@
 import type { LoginState } from "../accounts/store.js"
 import type { JsonObject } from "../engine/jsonrpc.js"
+import { UNAUTHORIZED_MESSAGE, USAGE_LIMIT_MESSAGE, acpFrame } from "./codex-failures.js"
 import { type Profile, clone, recording, resultOf } from "./profile.js"
 
 const frames = recording("codex-acp-1.12.0.handshake.json")
@@ -60,14 +61,7 @@ export const codex: Profile = {
     ],
   }),
   sessionNotifications: () => [],
-  signInExpired: {
-    code: -32603,
-    message: "unauthorized",
-    data: { message: "unauthorized", codexErrorInfo: "unauthorized" },
-  },
-  usageLimit: {
-    code: -32603,
-    message: "Usage limit exceeded",
-    data: { codexErrorInfo: "usageLimitExceeded" },
-  },
+  signInExpired: acpFrame(UNAUTHORIZED_MESSAGE, "unauthorized"),
+  usageLimit: acpFrame(USAGE_LIMIT_MESSAGE, "usageLimitExceeded"),
+  failureText: true,
 }

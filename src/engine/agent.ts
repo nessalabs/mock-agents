@@ -218,6 +218,10 @@ class AcpWire implements TurnWire {
     }
   }
 
+  answered(_turn: number, id: string, _permission: PermissionStep, answer: "allow" | "deny"): void {
+    this.update({ sessionUpdate: "tool_call_update", toolCallId: id, status: answer === "allow" ? "completed" : "failed" })
+  }
+
   withdraw(handle: number): void {
     this.peer.forget(handle)
   }
@@ -245,6 +249,10 @@ class AcpWire implements TurnWire {
         return
       case "failed": {
         const frame = this.frame(settled.failure)
+        const said = typeof frame.data === "object" && frame.data !== null && !Array.isArray(frame.data) ? frame.data["message"] : undefined
+        if (this.profile.failureText && typeof said === "string") {
+          this.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${said}\n\n` } })
+        }
         prompt.reject(new RpcError(frame.code, frame.message, frame.data))
         return
       }

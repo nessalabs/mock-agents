@@ -4,7 +4,9 @@
   "description": "Mock coding agents that behave like the real ones (mock-claude, mock-codex, mock-opencode, mock-kiro), driven by fixture files",
   "license": "MIT",
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "bin": {
     "mock-claude": "dist/src/cli/mock-claude.js",
     "mock-codex": "dist/src/cli/mock-codex.js",
@@ -12,8 +14,16 @@
     "mock-kiro": "dist/src/cli/mock-kiro.js",
     "mock-agy": "dist/src/cli/mock-agy.js"
   },
-  "exports": { ".": "./dist/src/index.js" },
-  "files": ["dist/src", "recordings", "fixtures", "README.md", "LICENSE"],
+  "exports": {
+    ".": "./dist/src/index.js"
+  },
+  "files": [
+    "dist/src",
+    "recordings",
+    "fixtures",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "tsc -p .",
     "test": "tsc -p . && node --test --test-timeout=20000 \"dist/test/**/*.test.js\"",
@@ -24,6 +34,7 @@
     "@agentclientprotocol/codex-acp": "1.12.0",
     "@openai/codex": "0.154.0",
     "@types/node": "^22.10.0",
+    "ajv": "8.20.0",
     "typescript": "^5.9.0"
   }
 }

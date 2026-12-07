@@ -151,7 +151,8 @@ test("signed out, expired and limited accounts answer with each agent's own fram
   const limited = new Client("codex", [], signedIn("codex", ["--limited"]))
   const limitedSession = await limited.start(folder("cwd"))
   await assert.rejects(limited.prompt(limitedSession, "hi"), (error: RpcError) => {
-    assert.deepEqual(error.data, { codexErrorInfo: "usageLimitExceeded" })
+    assert.deepEqual((error.data as JsonObject)["codexErrorInfo"], "usageLimitExceeded")
+    assert.match(String((error.data as JsonObject)["message"]), /usage limit/)
     return true
   })
   await limited.stop()
