@@ -20,6 +20,7 @@ export const claude: Profile = {
   recorded: { initialize: true, sessionNew: true },
   account: { variable: "CLAUDE_CONFIG_DIR", fallback: ".claude", file: ".credentials.json" },
   promptQueue: "cancel-all",
+  steering: { idle: "prompt-required", asking: "hold" },
   sessionNewNeedsLogin: false,
   fullAccessMode: "bypassPermissions",
   initialize: () => clone(resultOf(frames, 1)),

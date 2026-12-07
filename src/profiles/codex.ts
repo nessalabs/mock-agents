@@ -18,6 +18,7 @@ export const codex: Profile = {
   recorded: { initialize: true, sessionNew: false },
   account: { variable: "CODEX_HOME", fallback: ".codex", file: "auth.json" },
   promptQueue: "keep",
+  steering: { idle: "start-turn", asking: "inject" },
   sessionNewNeedsLogin: true,
   fullAccessMode: "agent-full-access",
   initialize: () => clone(resultOf(frames, 1)),

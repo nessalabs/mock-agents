@@ -1,5 +1,21 @@
 export type QueuePolicy = "refuse" | "keep" | "cancel-all"
 
+/**
+ * How an agent answers `_session/steering`, a message sent into a running turn.
+ * `idle`: with no turn to join, claude-agent-acp answers promptRequired;
+ * codex-acp starts a turn of its own (startedNewTurn) that no prompt owns.
+ * `asking`: while a review is open, codex-acp injects at once; claude-agent-acp
+ * answers injected but holds the message until the review is answered, and a
+ * cancel meanwhile does not drop it: it runs as a turn of its own after the
+ * cancelled one.
+ */
+export interface SteeringPolicy {
+  readonly idle: "prompt-required" | "start-turn"
+  readonly asking: "inject" | "hold"
+}
+
+export type SteerAnswer = "injected" | "promptRequired" | "startedNewTurn" | "closed" | "unsupported"
+
 export type StopReason = "end_turn" | "cancelled" | "refusal" | "max_tokens" | "max_turn_requests"
 
 export type Phase =
@@ -15,6 +31,8 @@ export interface SessionState {
   readonly queued: readonly number[]
   readonly cancelled: boolean
   readonly closed: boolean
+  readonly nextSteer: number
+  readonly held: readonly number[]
 }
 
 export type Outcome =
@@ -31,6 +49,7 @@ export type SessionEvent =
   | { readonly kind: "finish"; readonly turn: number; readonly reason: StopReason }
   | { readonly kind: "fail"; readonly turn: number; readonly error: string }
   | { readonly kind: "close" }
+  | { readonly kind: "steer" }
 
 export type Effect =
   | { readonly kind: "accept"; readonly turn: number }
@@ -40,6 +59,10 @@ export type Effect =
   | { readonly kind: "asked"; readonly turn: number; readonly ask: number }
   | { readonly kind: "resume"; readonly turn: number }
   | { readonly kind: "withdraw"; readonly turn: number; readonly ask: number }
+  | { readonly kind: "steered"; readonly steer: number; readonly answer: SteerAnswer }
+  | { readonly kind: "inject"; readonly turn: number; readonly steer: number }
+  | { readonly kind: "adopt"; readonly turn: number; readonly steer: number }
+  | { readonly kind: "forget"; readonly steer: number }
 
 export interface Transition {
   readonly state: SessionState
@@ -53,6 +76,8 @@ export const initialSession: SessionState = {
   queued: [],
   cancelled: false,
   closed: false,
+  nextSteer: 1,
+  held: [],
 }
 
 export function currentTurn(state: SessionState): number | undefined {
@@ -83,7 +108,51 @@ function settleCurrent(state: SessionState, outcome: Outcome): Transition {
   }
 }
 
-export function step(state: SessionState, event: SessionEvent, queue: QueuePolicy): Transition {
+function adopted(state: SessionState, steers: readonly number[]): { state: SessionState; effects: Effect[]; turns: number[] } {
+  const turns = steers.map((_, index) => state.nextTurn + index)
+  return {
+    state: { ...state, nextTurn: state.nextTurn + steers.length },
+    effects: steers.map((steer, index) => ({ kind: "adopt", turn: state.nextTurn + index, steer })),
+    turns,
+  }
+}
+
+function steer(state: SessionState, queue: QueuePolicy, steering: SteeringPolicy | undefined): Transition {
+  const id = state.nextSteer
+  const numbered = { ...state, nextSteer: id + 1 }
+  const answer = (value: SteerAnswer): Effect => ({ kind: "steered", steer: id, answer: value })
+  if (!steering) return { state: numbered, effects: [answer("unsupported")] }
+  if (state.closed) return { state: numbered, effects: [answer("closed")] }
+  const phase = state.phase
+  if (phase.kind !== "idle" && !state.cancelled) {
+    if (phase.kind === "asking" && steering.asking === "hold") {
+      return { state: { ...numbered, held: [...state.held, id] }, effects: [answer("injected")] }
+    }
+    return { state: numbered, effects: [answer("injected"), { kind: "inject", turn: phase.turn, steer: id }] }
+  }
+  if (steering.idle === "prompt-required" || (phase.kind !== "idle" && queue === "refuse")) {
+    return { state: numbered, effects: [answer("promptRequired")] }
+  }
+  const own = adopted(numbered, [id])
+  const turn = own.turns[0] as number
+  if (phase.kind === "idle") {
+    return {
+      state: { ...own.state, phase: { kind: "running", turn } },
+      effects: [answer("startedNewTurn"), ...own.effects, { kind: "start", turn }],
+    }
+  }
+  return {
+    state: { ...own.state, queued: [...state.queued, turn] },
+    effects: [answer("startedNewTurn"), ...own.effects],
+  }
+}
+
+export function step(
+  state: SessionState,
+  event: SessionEvent,
+  queue: QueuePolicy,
+  steering?: SteeringPolicy,
+): Transition {
   const phase = state.phase
   switch (event.kind) {
     case "prompt": {
@@ -125,8 +194,11 @@ export function step(state: SessionState, event: SessionEvent, queue: QueuePolic
         return { state, effects: [] }
       }
       return {
-        state: { ...state, phase: { kind: "running", turn: event.turn } },
-        effects: [{ kind: "resume", turn: event.turn }],
+        state: { ...state, phase: { kind: "running", turn: event.turn }, held: [] },
+        effects: [
+          { kind: "resume", turn: event.turn },
+          ...state.held.map((steer): Effect => ({ kind: "inject", turn: event.turn, steer })),
+        ],
       }
     }
     case "await-cancel": {
@@ -148,13 +220,20 @@ export function step(state: SessionState, event: SessionEvent, queue: QueuePolic
         return { state: ended.state, effects: [...dropped, ...ended.effects] }
       }
       if (phase.kind === "asking") {
+        const leaked = adopted(marked, state.held)
         return {
-          state: { ...marked, phase: { kind: "running", turn: phase.turn } },
+          state: {
+            ...leaked.state,
+            phase: { kind: "running", turn: phase.turn },
+            queued: [...kept, ...leaked.turns],
+            held: [],
+          },
           effects: [
             ...dropped,
             { kind: "withdraw", turn: phase.turn, ask: phase.ask },
             { kind: "resume", turn: phase.turn },
             { kind: "abort", turn: phase.turn },
+            ...leaked.effects,
           ],
         }
       }
@@ -177,12 +256,15 @@ export function step(state: SessionState, event: SessionEvent, queue: QueuePolic
         turn,
         outcome: { kind: "stopped", reason: "cancelled" },
       }))
-      const closed: SessionState = { ...state, closed: true, queued: [] }
+      const forgotten: Effect[] = state.held.map((steer) => ({ kind: "forget", steer }))
+      const closed: SessionState = { ...state, closed: true, queued: [], held: [] }
       if (phase.kind === "idle") return { state: closed, effects: refusals }
       const withdraw: Effect[] =
         phase.kind === "asking" ? [{ kind: "withdraw", turn: phase.turn, ask: phase.ask }] : []
       const ended = settleCurrent({ ...closed, cancelled: true }, { kind: "stopped", reason: "cancelled" })
-      return { state: ended.state, effects: [...withdraw, ...ended.effects, ...refusals] }
+      return { state: ended.state, effects: [...withdraw, ...forgotten, ...ended.effects, ...refusals] }
     }
+    case "steer":
+      return steer(state, queue, steering)
   }
 }
