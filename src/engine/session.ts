@@ -31,7 +31,9 @@ export type SessionEvent =
   | { readonly kind: "close" }
 
 export type Effect =
+  | { readonly kind: "accept"; readonly turn: number }
   | { readonly kind: "start"; readonly turn: number }
+  | { readonly kind: "abort"; readonly turn: number }
   | { readonly kind: "settle"; readonly turn: number; readonly outcome: Outcome }
   | { readonly kind: "asked"; readonly turn: number; readonly ask: number }
   | { readonly kind: "resume"; readonly turn: number }
@@ -62,17 +64,20 @@ export function mayEmit(state: SessionState, turn: number): boolean {
 function settleCurrent(state: SessionState, outcome: Outcome): Transition {
   const turn = currentTurn(state)
   if (turn === undefined) return { state, effects: [] }
-  const settled: Effect = { kind: "settle", turn, outcome }
+  const settled: Effect[] = [
+    { kind: "abort", turn },
+    { kind: "settle", turn, outcome },
+  ]
   const [next, ...rest] = state.queued
   if (next === undefined || state.closed) {
     return {
       state: { ...state, phase: { kind: "idle" }, queued: [], cancelled: false },
-      effects: [settled],
+      effects: settled,
     }
   }
   return {
     state: { ...state, phase: { kind: "running", turn: next }, queued: rest, cancelled: false },
-    effects: [settled, { kind: "start", turn: next }],
+    effects: [...settled, { kind: "start", turn: next }],
   }
 }
 
@@ -82,22 +87,25 @@ export function step(state: SessionState, event: SessionEvent, queueing: boolean
     case "prompt": {
       const turn = state.nextTurn
       const numbered = { ...state, nextTurn: turn + 1 }
+      const accepted: Effect = { kind: "accept", turn }
       if (state.closed) {
         return {
           state: numbered,
-          effects: [{ kind: "settle", turn, outcome: { kind: "refused", error: "closed" } }],
+          effects: [accepted, { kind: "settle", turn, outcome: { kind: "refused", error: "closed" } }],
         }
       }
       if (phase.kind === "idle") {
         return {
           state: { ...numbered, phase: { kind: "running", turn } },
-          effects: [{ kind: "start", turn }],
+          effects: [accepted, { kind: "start", turn }],
         }
       }
-      if (queueing) return { state: { ...numbered, queued: [...state.queued, turn] }, effects: [] }
+      if (queueing) {
+        return { state: { ...numbered, queued: [...state.queued, turn] }, effects: [accepted] }
+      }
       return {
         state: numbered,
-        effects: [{ kind: "settle", turn, outcome: { kind: "refused", error: "busy" } }],
+        effects: [accepted, { kind: "settle", turn, outcome: { kind: "refused", error: "busy" } }],
       }
     }
     case "ask": {
@@ -136,10 +144,11 @@ export function step(state: SessionState, event: SessionEvent, queueing: boolean
           effects: [
             { kind: "withdraw", turn: phase.turn, ask: phase.ask },
             { kind: "resume", turn: phase.turn },
+            { kind: "abort", turn: phase.turn },
           ],
         }
       }
-      return { state: marked, effects: [] }
+      return { state: marked, effects: [{ kind: "abort", turn: phase.turn }] }
     }
     case "finish": {
       if (phase.kind !== "running" || phase.turn !== event.turn) return { state, effects: [] }

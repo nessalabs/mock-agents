@@ -91,6 +91,9 @@ function inside(cwd: string, path: string): string {
 export class MockAgent {
   private readonly sessions = new Map<string, Live>()
   private scenario: Scenario
+  private incoming:
+    | { text: string; resolve: (value: Json) => void; reject: (error: RpcError) => void }
+    | undefined
 
   constructor(
     private readonly peer: Peer,
@@ -241,8 +244,23 @@ export class MockAgent {
 
   private apply(live: Live, effect: Effect): void {
     switch (effect.kind) {
-      case "start":
-        void this.runTurn(live, effect.turn)
+      case "accept": {
+        const incoming = this.incoming
+        this.incoming = undefined
+        if (!incoming) return
+        live.prompts.set(effect.turn, { resolve: incoming.resolve, reject: incoming.reject })
+        live.texts.set(effect.turn, incoming.text)
+        return
+      }
+      case "start": {
+        const abort = new AbortController()
+        live.aborts.set(effect.turn, abort)
+        void this.runTurn(live, effect.turn, abort.signal)
+        return
+      }
+      case "abort":
+        live.aborts.get(effect.turn)?.abort()
+        live.aborts.delete(effect.turn)
         return
       case "settle":
         this.settle(live, effect.turn, effect.outcome)
@@ -264,14 +282,16 @@ export class MockAgent {
 
   private settle(live: Live, turn: number, outcome: Outcome): void {
     const prompt = live.prompts.get(turn)
+    const usage = live.usages.get(turn)
     live.prompts.delete(turn)
     live.texts.delete(turn)
-    live.aborts.get(turn)?.abort()
-    live.aborts.delete(turn)
+    live.usages.delete(turn)
     if (!prompt) return
     switch (outcome.kind) {
       case "stopped":
-        prompt.resolve({ stopReason: outcome.reason })
+        prompt.resolve(
+          usage && outcome.reason !== "cancelled" ? { stopReason: outcome.reason, usage } : { stopReason: outcome.reason },
+        )
         return
       case "failed": {
         const failure = live.failures.get(turn)
@@ -291,16 +311,7 @@ export class MockAgent {
     const live = this.live(params)
     const text = textOf(params["prompt"] ?? [])
     return new Promise<Json>((resolve, reject) => {
-      const turn = live.state.nextTurn
-      live.prompts.set(turn, {
-        resolve: (value) => {
-          const usage = live.usages.get(turn)
-          live.usages.delete(turn)
-          resolve(usage && typeof value === "object" && value !== null ? { ...value, usage } : value)
-        },
-        reject,
-      })
-      live.texts.set(turn, text)
+      this.incoming = { text, resolve, reject }
       this.dispatch(live, { kind: "prompt" })
     })
   }
@@ -308,9 +319,7 @@ export class MockAgent {
   private cancel(params: JsonObject): void {
     const live = this.sessions.get(String(params["sessionId"] ?? ""))
     if (!live) return
-    const turn = live.state.phase.kind === "idle" ? undefined : live.state.phase.turn
     this.dispatch(live, { kind: "cancel" })
-    if (turn !== undefined && live.state.cancelled) live.aborts.get(turn)?.abort()
   }
 
   private async close(params: JsonObject): Promise<Json> {
@@ -334,22 +343,26 @@ export class MockAgent {
     if (this.options.control === undefined) return undefined
     const file = join(this.options.control, "next-turn.json")
     if (!existsSync(file)) return undefined
-    const turn = JSON.parse(readFileSync(file, "utf8")) as Json
+    const text = readFileSync(file, "utf8")
     rmSync(file)
-    return parseScenario({ turns: [turn] })
+    try {
+      return parseScenario({ turns: [JSON.parse(text) as Json] })
+    } catch (caught) {
+      throw new TurnFailure({
+        code: -32603,
+        message: `next-turn.json: ${caught instanceof Error ? caught.message : String(caught)}`,
+      })
+    }
   }
 
-  private async runTurn(live: Live, turn: number): Promise<void> {
-    const abort = new AbortController()
-    live.aborts.set(turn, abort)
+  private async runTurn(live: Live, turn: number, signal: AbortSignal): Promise<void> {
     const text = live.texts.get(turn) ?? ""
-    const scenario = this.nextTurnOverride() ?? this.scenario
-    const chosen = turnFor(scenario, text)
     const saved: Record<string, Json> = {}
     try {
+      const chosen = turnFor(this.nextTurnOverride() ?? this.scenario, text)
       if (!chosen) throw new TurnFailure({ code: -32603, message: "No scenario turn answers this prompt" })
       if (this.profile.account) this.requireLoginForTurn()
-      const ended = await this.runSteps(live, turn, chosen.steps, abort.signal, saved)
+      const ended = await this.runSteps(live, turn, chosen.steps, signal, saved)
       this.dispatch(live, { kind: "finish", turn, reason: ended ?? "end_turn" })
     } catch (caught) {
       if (caught instanceof TurnCancelled) {
@@ -388,13 +401,13 @@ export class MockAgent {
     saved: Record<string, Json>,
   ): Promise<"end_turn" | "max_tokens" | "refusal" | undefined> {
     for (const current of steps) {
-      if (signal.aborted || !mayEmit(live.state, turn)) throw new TurnCancelled()
+      if (!mayEmit(live.state, turn)) throw new TurnCancelled()
       switch (current.do) {
         case "text":
         case "thought": {
           const messageId = randomUUID()
-          for (const chunk of current.chunks) {
-            if (current.do === "text" && current.delayMs) await sleep(current.delayMs, signal)
+          for (const [index, chunk] of current.chunks.entries()) {
+            if (current.do === "text" && current.delayMs && index > 0) await sleep(current.delayMs, signal)
             this.emit(live, turn, {
               sessionUpdate: current.do === "text" ? "agent_message_chunk" : "agent_thought_chunk",
               messageId,
@@ -407,10 +420,10 @@ export class MockAgent {
           this.emit(live, turn, { sessionUpdate: "plan", entries: [...current.entries] })
           break
         case "tool":
-          await this.tool(live, turn, current, saved)
+          await this.tool(live, turn, current, signal, saved)
           break
         case "permission": {
-          const branch = await this.permission(live, turn, current)
+          const branch = await this.permission(live, turn, current, signal)
           const ended = await this.runSteps(live, turn, branch, signal, saved)
           if (ended) return ended
           break
@@ -445,7 +458,7 @@ export class MockAgent {
           return current.stopReason ?? "end_turn"
         case "crash":
           this.options.exit(current.code ?? 1)
-          return undefined
+          throw new TurnCancelled()
         case "hang":
           await new Promise<void>((_, reject) => {
             if (signal.aborted) reject(new TurnCancelled())
@@ -461,6 +474,7 @@ export class MockAgent {
     live: Live,
     turn: number,
     current: Extract<Step, { do: "tool" }>,
+    signal: AbortSignal,
     saved: Record<string, Json>,
   ): Promise<void> {
     const toolCallId = `call_${randomUUID()}`
@@ -478,7 +492,7 @@ export class MockAgent {
     let output = current.output
     if (current.call) {
       try {
-        const result = await live.mcp.call(current.call.server, current.call.tool, current.call.arguments ?? {})
+        const result = await live.mcp.call(current.call.server, current.call.tool, current.call.arguments ?? {}, signal)
         if (current.save) saved[current.save] = result
         if (result["isError"] === true) status = "failed"
         const content = result["content"]
@@ -490,6 +504,7 @@ export class MockAgent {
             .join("\n")
         }
       } catch (caught) {
+        if (signal.aborted) throw new TurnCancelled()
         status = "failed"
         output = caught instanceof Error ? caught.message : String(caught)
       }
@@ -506,6 +521,7 @@ export class MockAgent {
     live: Live,
     turn: number,
     current: Extract<Step, { do: "permission" }>,
+    signal: AbortSignal,
   ): Promise<readonly Step[]> {
     const toolCallId = `call_${randomUUID()}`
     const toolCall = { toolCallId, title: current.title, kind: current.kind ?? "other", status: "pending" }
@@ -535,9 +551,10 @@ export class MockAgent {
       typeof answer === "object" && answer !== null && !Array.isArray(answer) ? answer["outcome"] : undefined
     const picked =
       typeof outcome === "object" && outcome !== null && !Array.isArray(outcome) ? outcome : { outcome: "cancelled" }
+    if (signal.aborted || !mayEmit(live.state, turn)) throw new TurnCancelled()
     if (picked["outcome"] === "selected" && picked["optionId"] === "allow_once") return current.allow ?? []
     if (picked["outcome"] === "selected") return current.deny ?? []
-    if (live.state.cancelled || !current.cancelled) throw new TurnCancelled()
+    if (!current.cancelled) throw new TurnCancelled()
     return current.cancelled
   }
 

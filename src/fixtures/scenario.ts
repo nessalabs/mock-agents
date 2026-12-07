@@ -84,6 +84,46 @@ const STEP_FIELDS: Record<Step["do"], { required: string[]; optional: string[] }
   hang: { required: [], optional: [] },
 }
 
+type Check = (value: unknown) => boolean
+const isString: Check = (value) => typeof value === "string"
+const isNumber: Check = (value) => typeof value === "number" && Number.isFinite(value)
+const isObject: Check = (value) => typeof value === "object" && value !== null && !Array.isArray(value)
+const isStrings: Check = (value) => Array.isArray(value) && value.every(isString)
+const isList: Check = (value) => Array.isArray(value)
+const oneOf =
+  (...allowed: string[]): Check =>
+  (value) =>
+    typeof value === "string" && allowed.includes(value)
+
+const FIELD_TYPES: Record<string, Check> = {
+  chunks: isStrings,
+  delayMs: isNumber,
+  entries: (value) => Array.isArray(value) && value.every(isObject),
+  title: isString,
+  kind: oneOf("read", "edit", "delete", "move", "search", "execute", "think", "fetch", "other"),
+  status: oneOf("completed", "failed"),
+  output: isString,
+  locations: isStrings,
+  call: (value) =>
+    isObject(value) &&
+    isString((value as Record<string, unknown>)["server"]) &&
+    isString((value as Record<string, unknown>)["tool"]) &&
+    ((value as Record<string, unknown>)["arguments"] === undefined || isObject((value as Record<string, unknown>)["arguments"])),
+  save: isString,
+  allow: isList,
+  deny: isList,
+  cancelled: isList,
+  path: isString,
+  newText: isString,
+  oldText: (value) => value === null || isString(value),
+  script: isString,
+  ms: isNumber,
+  message: isString,
+  usage: isObject,
+  stopReason: oneOf("end_turn", "max_tokens", "refusal"),
+  code: isNumber,
+}
+
 const BRANCH_STEPS = new Set(["text", "thought", "tool", "edit", "run", "fail", "end", "pause"])
 
 function checkSteps(steps: unknown, where: string, branch: boolean): void {
@@ -106,6 +146,10 @@ function checkSteps(steps: unknown, where: string, branch: boolean): void {
     for (const name of Object.keys(step)) {
       if (name !== "do" && !fields.required.includes(name) && !fields.optional.includes(name)) {
         throw new Error(`${at}: "${kind}" has no field "${name}"`)
+      }
+      const check = FIELD_TYPES[name]
+      if (name !== "do" && check && !check(step[name])) {
+        throw new Error(`${at}: "${name}" has the wrong type`)
       }
     }
     if (kind === "permission") {

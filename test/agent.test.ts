@@ -1,10 +1,12 @@
 import assert from "node:assert/strict"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { spawn } from "node:child_process"
+import { createInterface } from "node:readline"
 import { test } from "node:test"
 import type { JsonObject } from "../src/engine/jsonrpc.js"
 import { RpcError } from "../src/engine/jsonrpc.js"
-import { Client, command, fixture, folder, scenarioFile } from "./client.js"
+import { Client, cli, command, fixture, folder, scenarioFile } from "./client.js"
 
 function signedIn(agent: "claude" | "codex", extra: string[] = []): NodeJS.ProcessEnv {
   const home = folder(`${agent}-home`)
@@ -207,4 +209,83 @@ test("every shipped fixture parses", () => {
     const result = command("claude", ["acp", "--scenario", file.pathname], {})
     assert.doesNotMatch(result.stderr, /step|turn/, `${name}: ${result.stderr}`)
   }
+})
+
+function toolScenario(server: string): string {
+  return scenarioFile({
+    turns: [{ steps: [{ do: "tool", title: "Call", call: { server, tool: "say", arguments: {} } }, { do: "end" }] }],
+  })
+}
+
+test("a cancel during an unanswered MCP call ends the turn as cancelled", async () => {
+  const client = new Client("claude", ["--scenario", toolScenario("silent"), "--assume-signed-in"], {})
+  await client.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
+  const opened = (await client.call("session/new", {
+    cwd: folder("cwd"),
+    mcpServers: [{ name: "silent", command: process.execPath, args: [fixture("silent-mcp.mjs")], env: [] }],
+  })) as JsonObject
+  const sessionId = String(opened["sessionId"])
+  const turn = client.prompt(sessionId, "call")
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  client.peer.notify("session/cancel", { sessionId })
+  const result = (await Promise.race([
+    turn,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("turn did not end")), 3000)),
+  ])) as JsonObject
+  assert.equal(result["stopReason"], "cancelled")
+  await client.stop()
+})
+
+test("an MCP server that cannot start fails the tool call and the agent keeps running", async () => {
+  const client = new Client("claude", ["--scenario", toolScenario("missing"), "--assume-signed-in"], {})
+  await client.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
+  const opened = (await client.call("session/new", {
+    cwd: folder("cwd"),
+    mcpServers: [{ name: "missing", command: join(folder("none"), "no-such-binary"), args: [], env: [] }],
+  })) as JsonObject
+  const result = (await client.prompt(String(opened["sessionId"]), "call")) as JsonObject
+  assert.equal(result["stopReason"], "end_turn")
+  const last = client.updates.at(-1)?.["update"] as JsonObject
+  assert.equal(last["status"], "failed")
+  assert.equal(client.child.exitCode, null)
+  await client.stop()
+})
+
+test("a malformed next-turn.json fails that prompt and the next one still runs", async () => {
+  const control = folder("control")
+  const client = new Client("claude", ["--control", control, "--assume-signed-in"], {})
+  const sessionId = await client.start(folder("cwd"))
+  writeFileSync(join(control, "next-turn.json"), "{ not json")
+  await assert.rejects(client.prompt(sessionId, "first"), (error: unknown) => error instanceof RpcError && error.code === -32603)
+  assert.equal(existsSync(join(control, "next-turn.json")), false)
+  const result = (await client.prompt(sessionId, "second")) as JsonObject
+  assert.equal(result["stopReason"], "end_turn")
+  await client.stop()
+})
+
+test("a line that is not a JSON object gets Invalid Request and the agent keeps running", async () => {
+  const child = spawn(process.execPath, [cli("claude"), "acp", "--assume-signed-in"], { stdio: ["pipe", "pipe", "inherit"] })
+  const lines = createInterface({ input: child.stdout })
+  const replies: JsonObject[] = []
+  const got = (count: number) =>
+    new Promise<void>((resolve) => {
+      const check = () => (replies.length >= count ? resolve() : setTimeout(check, 10))
+      check()
+    })
+  lines.on("line", (line) => replies.push(JSON.parse(line) as JsonObject))
+  child.stdin.write("null\n")
+  child.stdin.write("42\n")
+  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } })}\n`)
+  await got(3)
+  assert.deepEqual(replies.slice(0, 2).map((reply) => (reply["error"] as JsonObject)["code"]), [-32600, -32600])
+  assert.equal(replies[2]?.["id"], 1)
+  const exited = new Promise((resolve) => child.once("exit", resolve))
+  child.stdin.end()
+  await exited
+})
+
+test("a scenario field of the wrong type is refused before anything runs", () => {
+  const result = command("claude", ["acp", "--scenario", scenarioFile({ turns: [{ steps: [{ do: "text", chunks: "Hello" }] }] })], {})
+  assert.equal(result.code, 2)
+  assert.match(result.stderr, /chunks/)
 })

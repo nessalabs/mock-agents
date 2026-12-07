@@ -28,6 +28,17 @@ export function accountFile(location: AccountLocation, env: NodeJS.ProcessEnv): 
   return join(folder, location.file)
 }
 
+function isLogin(value: unknown): value is MockLogin {
+  if (typeof value !== "object" || value === null) return false
+  const login = value as Record<string, unknown>
+  return (
+    typeof login["account"] === "string" &&
+    (login["method"] === "subscription" || login["method"] === "api-key") &&
+    (login["expiresAt"] === null || typeof login["expiresAt"] === "string") &&
+    typeof login["limited"] === "boolean"
+  )
+}
+
 export function readLogin(file: string, now: Date): LoginState {
   if (!existsSync(file)) return { kind: "signed-out" }
   let parsed: unknown
@@ -39,8 +50,8 @@ export function readLogin(file: string, now: Date): LoginState {
   if (typeof parsed !== "object" || parsed === null || !(MARKER in parsed)) {
     return { kind: "foreign", file }
   }
-  const login = (parsed as Record<string, MockLogin>)[MARKER]
-  if (!login) return { kind: "foreign", file }
+  const login = (parsed as Record<string, unknown>)[MARKER]
+  if (!isLogin(login)) return { kind: "foreign", file }
   if (login.expiresAt !== null && Date.parse(login.expiresAt) <= now.getTime()) {
     return { kind: "expired", login }
   }

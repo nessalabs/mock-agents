@@ -48,6 +48,9 @@ function check(m: Machine, world: World, queueing: boolean): void {
   for (const turn of Object.keys(settled).map(Number)) {
     assert.equal(m.mayEmit(state, turn), false, `settled turn ${turn} may not emit`)
   }
+  if (current !== undefined && (state.cancelled || state.closed)) {
+    assert.equal(m.mayEmit(state, current), false, "a cancelled turn may not emit")
+  }
   if (state.closed) assert.deepEqual(state.queued, [], "a closed session queues nothing")
   if (state.cancelled) assert.notEqual(state.phase.kind, "asking", "a cancelled turn has no open ask")
   if (!queueing) assert.deepEqual(state.queued, [], "a session without queueing never queues")
@@ -72,6 +75,18 @@ function advance(m: Machine, world: World, event: SessionEvent, queueing: boolea
       settled[effect.turn] = effect.outcome
     }
     if (effect.kind === "start") starts.push(effect.turn)
+  }
+  const aborted = new Set(transition.effects.flatMap((effect) => (effect.kind === "abort" ? [effect.turn] : [])))
+  if (before !== undefined && !world.state.cancelled && transition.state.cancelled) {
+    assert.ok(aborted.has(before), "marking a turn cancelled aborts its work")
+  }
+  for (const effect of transition.effects) {
+    if (effect.kind === "settle" && effect.outcome.kind !== "refused" && !world.state.queued.includes(effect.turn)) {
+      assert.ok(aborted.has(effect.turn), `settling started turn ${effect.turn} aborts its work`)
+    }
+  }
+  if (event.kind === "prompt") {
+    assert.equal(transition.effects[0]?.kind, "accept", "a prompt is accepted before anything else")
   }
   for (const turn of starts) {
     assert.equal(m.currentTurn(transition.state), turn, "a started turn is the current one")
@@ -160,6 +175,18 @@ const CONTROLS: Array<{ name: string; from: string; to: string; queueing: boolea
     queueing: true,
   },
   {
+    name: "a cancelled turn may still send updates",
+    from: "return currentTurn(state) === turn && !state.cancelled && !state.closed",
+    to: "return currentTurn(state) === turn && !state.closed",
+    queueing: false,
+  },
+  {
+    name: "a cancel of a running turn does not abort its work",
+    from: 'return { state: marked, effects: [{ kind: "abort", turn: phase.turn }] }',
+    to: "return { state: marked, effects: [] }",
+    queueing: false,
+  },
+  {
     name: "a stale answer resumes the turn",
     from: "if (phase.kind !== \"asking\" || phase.turn !== event.turn || phase.ask !== event.ask) {",
     to: "if (phase.kind !== \"asking\" || phase.turn !== event.turn) {",
@@ -185,12 +212,13 @@ test("a cancel while asking withdraws the ask and the turn ends cancelled", () =
   const cancelled = real.step(state, { kind: "cancel" }, false)
   assert.deepEqual(
     cancelled.effects.map((effect) => effect.kind),
-    ["withdraw", "resume"],
+    ["withdraw", "resume", "abort"],
   )
   const late = real.step(cancelled.state, { kind: "answer", turn: 1, ask: 1 }, false)
   assert.deepEqual(late.state, cancelled.state)
   const ended = real.step(cancelled.state, { kind: "finish", turn: 1, reason: "end_turn" }, false)
   assert.deepEqual(ended.effects, [
+    { kind: "abort", turn: 1 },
     { kind: "settle", turn: 1, outcome: { kind: "stopped", reason: "cancelled" } },
   ])
 })
@@ -199,12 +227,14 @@ test("a second prompt is refused without queueing and runs after the first with 
   let refused = real.step(real.initialSession, { kind: "prompt" }, false)
   refused = real.step(refused.state, { kind: "prompt" }, false)
   assert.deepEqual(refused.effects, [
+    { kind: "accept", turn: 2 },
     { kind: "settle", turn: 2, outcome: { kind: "refused", error: "busy" } },
   ])
   let queued = real.step(real.initialSession, { kind: "prompt" }, true)
   queued = real.step(queued.state, { kind: "prompt" }, true)
   const finished = real.step(queued.state, { kind: "finish", turn: 1, reason: "end_turn" }, true)
   assert.deepEqual(finished.effects, [
+    { kind: "abort", turn: 1 },
     { kind: "settle", turn: 1, outcome: { kind: "stopped", reason: "end_turn" } },
     { kind: "start", turn: 2 },
   ])

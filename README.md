@@ -72,7 +72,7 @@ contains its `when`; one turn without `when` answers every other prompt.
 
 | Step | What it does |
 | --- | --- |
-| `text` | `agent_message_chunk` per chunk, one message id; `delayMs` between chunks |
+| `text` | `agent_message_chunk` per chunk, one message id; `delayMs` waits between chunks, not before the first |
 | `thought` | `agent_thought_chunk` per chunk |
 | `plan` | a `plan` update with `entries` |
 | `tool` | a tool call, `in_progress`, then `completed` (or `status`); with `call: { server, tool, arguments }` it really calls that stdio MCP server from the session's `mcpServers` |
@@ -87,8 +87,12 @@ contains its `when`; one turn without `when` answers every other prompt.
 | `crash` | exits the process with `code` |
 | `hang` | never answers until cancelled |
 
-A scenario is checked when it loads: an unknown step or field stops the
-process before it serves anything.
+A scenario is checked when it loads: an unknown step or field, or a field
+of the wrong type, stops the process before it serves anything. A bad
+`next-turn.json` fails only the prompt that reads it, with `-32603`.
+
+Tool `call` steps reach stdio MCP servers only. A server that cannot start
+fails that tool call; a cancel stops a call that is still waiting.
 
 ## Control folder
 

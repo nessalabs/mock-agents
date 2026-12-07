@@ -37,6 +37,7 @@ export class Peer {
     const lines = createInterface({ input, crlfDelay: Infinity })
     lines.on("line", (line) => this.receive(line))
     lines.on("close", () => this.close())
+    output.on("error", () => this.close())
   }
 
   handle(method: string, handler: Handler): void {
@@ -78,7 +79,7 @@ export class Peer {
     this.output.write(`${JSON.stringify(message)}\n`)
   }
 
-  private close(): void {
+  close(): void {
     if (this.closed) return
     this.closed = true
     for (const waiting of this.pending.values()) waiting.reject(new RpcError(-32099, "connection closed"))
@@ -88,13 +89,18 @@ export class Peer {
 
   private receive(line: string): void {
     if (line.trim() === "") return
-    let message: JsonObject
+    let parsed: unknown
     try {
-      message = JSON.parse(line) as JsonObject
+      parsed = JSON.parse(line)
     } catch {
       this.write({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } })
       return
     }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      this.write({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } })
+      return
+    }
+    const message = parsed as JsonObject
     const id = message["id"]
     const method = message["method"]
     if (typeof method === "string") {

@@ -27,6 +27,24 @@ export function stdioServers(mcpServers: Json): StdioServer[] {
   })
 }
 
+function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new RpcError(-32800, "Request cancelled"))
+  return new Promise<T>((resolve, reject) => {
+    const stop = (): void => reject(new RpcError(-32800, "Request cancelled"))
+    signal.addEventListener("abort", stop, { once: true })
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", stop)
+        resolve(value)
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", stop)
+        reject(error)
+      },
+    )
+  })
+}
+
 class Connection {
   private readonly ready: Promise<void>
 
@@ -43,10 +61,15 @@ class Connection {
       .result.then(() => this.peer.notify("notifications/initialized", {}))
   }
 
-  async call(tool: string, args: JsonObject): Promise<JsonObject> {
-    await this.ready
-    const result = await this.peer.request("tools/call", { name: tool, arguments: args }).result
-    return (result ?? {}) as JsonObject
+  async call(tool: string, args: JsonObject, signal: AbortSignal): Promise<JsonObject> {
+    await abortable(this.ready, signal)
+    const request = this.peer.request("tools/call", { name: tool, arguments: args })
+    try {
+      const result = await abortable(request.result, signal)
+      return (result ?? {}) as JsonObject
+    } finally {
+      if (signal.aborted) this.peer.forget(request.id)
+    }
   }
 }
 
@@ -67,20 +90,24 @@ export class McpClients {
       stdio: ["pipe", "pipe", "inherit"],
     })
     if (!child.stdin || !child.stdout) throw new Error(`could not start MCP server ${name}`)
-    const connection = new Connection(child, new Peer(child.stdout, child.stdin))
+    const peer = new Peer(child.stdout, child.stdin)
+    child.stdin.on("error", () => child.kill())
+    child.on("error", () => peer.close())
+    child.on("exit", () => peer.close())
+    const connection = new Connection(child, peer)
     this.connections.set(name, connection)
     return connection
   }
 
-  call(server: string, tool: string, args: JsonObject): Promise<JsonObject> {
-    return this.connection(server).call(tool, args)
+  call(server: string, tool: string, args: JsonObject, signal: AbortSignal): Promise<JsonObject> {
+    return this.connection(server).call(tool, args, signal)
   }
 
   async stop(): Promise<void> {
     const exits = [...this.connections.values()].map(
       ({ child }) =>
         new Promise<void>((resolve) => {
-          if (child.exitCode !== null || child.signalCode !== null) {
+          if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) {
             resolve()
             return
           }
