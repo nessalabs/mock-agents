@@ -259,6 +259,9 @@ With `--control <dir>`:
 - `next-turn.json`: one turn (`{ "steps": [...] }`) the next prompt plays
   instead of the scenario; the file is removed when it is used.
 
+The files Nessa's evaluation suite adds to this folder, and the
+`capabilities/` manifests, are in [docs/eval-seam.md](docs/eval-seam.md).
+
 ## Using it from code
 
 ```ts

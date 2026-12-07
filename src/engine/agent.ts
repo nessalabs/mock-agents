@@ -3,6 +3,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { accountFile, readLogin, removeLogin, type LoginState } from "../accounts/store.js"
 import { type Scenario, type Step, parseScenario, turnFor } from "../fixtures/scenario.js"
+import { ControlFile } from "../eval/control.js"
 import { AUTH_REQUIRED, type ErrorFrame, type Profile } from "../profiles/profile.js"
 import { type Json, type JsonObject, Peer, RpcError } from "./jsonrpc.js"
 import { mcpServers, type McpServer } from "./mcp.js"
@@ -67,7 +68,7 @@ export class AgentContext {
     removeLogin(accountFile(location, this.options.env))
   }
 
-  switched(name: string): boolean {
+  switched(name: ControlFile): boolean {
     return this.options.control !== undefined && existsSync(join(this.options.control, name))
   }
 
@@ -88,14 +89,14 @@ export class AgentContext {
 
   private nextTurnOverride(): Scenario | undefined {
     if (this.options.control === undefined) return undefined
-    const file = join(this.options.control, "next-turn.json")
+    const file = join(this.options.control, ControlFile.NextTurn)
     if (!existsSync(file)) return undefined
     const text = readFileSync(file, "utf8")
     rmSync(file)
     try {
       return parseScenario({ turns: [JSON.parse(text) as Json] })
     } catch (caught) {
-      throw new TurnFailure({ kind: "fail", message: `next-turn.json: ${caught instanceof Error ? caught.message : String(caught)}` })
+      throw new TurnFailure({ kind: "fail", message: `${ControlFile.NextTurn}: ${caught instanceof Error ? caught.message : String(caught)}` })
     }
   }
 }
@@ -375,7 +376,7 @@ export class MockAgent {
   }
 
   private newSession(params: JsonObject): Json {
-    if (this.context.switched("session-new")) throw new RpcError(AUTH_REQUIRED.code, AUTH_REQUIRED.message)
+    if (this.context.switched(ControlFile.SessionNew)) throw new RpcError(AUTH_REQUIRED.code, AUTH_REQUIRED.message)
     if (this.profile.sessionNewNeedsLogin) this.requireLogin()
     const id = randomUUID()
     const live = this.open(id, params)
@@ -405,7 +406,7 @@ export class MockAgent {
   }
 
   private resumeSession(params: JsonObject): Json {
-    if (this.context.switched("session-resume")) throw new RpcError(-32603, "Internal error")
+    if (this.context.switched(ControlFile.SessionResume)) throw new RpcError(-32603, "Internal error")
     const id = String(params["sessionId"] ?? "")
     if (!id) throw new RpcError(-32602, "sessionId is required")
     const live = this.sessions.get(id) ?? this.open(id, params)
@@ -452,7 +453,7 @@ export class MockAgent {
     const { session } = this.live(params)
     const id = String(params["configId"] ?? "")
     const value = String(params["value"] ?? "")
-    if (id === "model" && this.context.switched("model")) throw new RpcError(-32603, "Internal error")
+    if (id === "model" && this.context.switched(ControlFile.Model)) throw new RpcError(-32603, "Internal error")
     if (id === "mode") session.mode = value
     else session.config.set(id, value)
     return { configOptions: this.view(session)["configOptions"] ?? [] }
