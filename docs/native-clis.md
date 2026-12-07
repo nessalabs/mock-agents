@@ -35,31 +35,45 @@ the Agent SDK's published TypeScript types.
 - **Same commands.** `mock-claude` with `--input-format stream-json` speaks
   the Claude control protocol; `mock-codex app-server` speaks Codex's.
   `mock-claude auth status --json` and `mock-codex login status` already exist.
-- **Recorded, not guessed.** Native frames are recorded by running the real
-  native CLI against a fake model endpoint (no account needed): Codex with a
-  custom model provider, Claude Code with `ANTHROPIC_BASE_URL` and an API key.
-  The recordings are cleaned like the ACP ones and pinned to the native
-  version the adapter pin bundles.
+- **Recorded or checked live, not guessed.** Codex frames are recorded by
+  running the real `codex` against a fake model endpoint (no account needed)
+  and pinned to the version the adapter bundles. Claude Code is run the same
+  way (`ANTHROPIC_BASE_URL` and an API key) inside the test, not recorded.
 
 ## Verification
 
-1. **Differential test.** Each fixture runs twice: through the ACP mock
-   directly, and through the real pinned adapter with the native mock under
-   it. The ACP updates a client sees (kinds, text, tool status, stop reason,
-   error codes) must be equal, ids aside. A negative control drops one native
-   frame kind (for example the tool result) and must make it fail.
-2. **Schema check (Codex).** Every frame the native mock writes validates
-   against the generated app-server schema for the pinned version.
-3. **Shape check (Claude).** Every message type the native mock writes has a
-   recorded counterpart with the same keys.
+1. **Differential test** (`test/native.test.ts`). The tour fixture, an expired
+   login and an MCP tool run twice per agent: through the ACP mock directly,
+   and through the real pinned adapter with the native mock under it. What a
+   client sees (message and thought text, each tool's final status, stop
+   reason or error code, message and data, auth status) must be equal. A
+   negative control plays a changed scenario on one route and must differ.
+2. **Schema check (Codex).** Every frame `mock-codex app-server` writes, over
+   a run that covers text, thought, plan, command, MCP tool, approval allow and
+   deny, cancel, usage limit and expired login, validates against the schema
+   the pinned `codex` generates at test time. A negative control (a command
+   item with a status Codex never sends) must fail it.
+3. **Live check (Claude).** Claude Code's binary is not ours to redistribute,
+   so nothing recorded from it is committed. Instead the test runs the real
+   binary from the pinned Agent SDK against a local fake model and compares
+   what `claude-agent-acp` reports with the same turns played by `mock-claude`.
+   It skips where the SDK's platform package is missing.
+
+What the differential test found and fixed in the ACP mocks: Codex and Claude
+failures now carry the adapter's real message and data and are also sent as
+message text; a permission item completes or is declined once answered; the
+auth status shapes match what each adapter reports.
+
+Not modelled yet: the real CLIs ask before a Bash or MCP tool in their default
+mode, and one item is both asked and run; a scenario's `permission` step is a
+separate item from the `run` or `tool` step it guards.
 
 ## Steps
 
-- [ ] N0 Recorder: real native CLI + fake model endpoint + the real adapter,
-  writing native frames for the shipped fixtures (text, tool through MCP,
-  permission allow and deny, cancel, usage limit).
-- [ ] N1 `mock-codex app-server`, with the schema check and the differential
+- [x] N0 Recorder: real `codex` + fake Responses endpoint + the real adapter
+  (`scripts/record-native/`); Claude is checked live instead (above).
+- [x] N1 `mock-codex app-server`, with the schema check and the differential
   test.
-- [ ] N2 `mock-claude` stream-json control protocol, with the shape check and
+- [x] N2 `mock-claude` stream-json control protocol, with the live check and
   the differential test.
-- [ ] N3 README: how to point an app's adapter at a native mock.
+- [x] N3 README: how to point an app's adapter at a native mock.

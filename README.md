@@ -43,12 +43,39 @@ already expired login, written `--expires-in=-1`), `--limited` (every turn hits
 the usage limit), `--api-key`. A mock never replaces or removes a login file it
 did not write.
 
+## Under the real adapter
+
+Claude and Codex ship as a Node adapter plus a native CLI that the adapter
+starts. `mock-claude` and `mock-codex` can stand in for the native CLI alone,
+so your app runs the real, pinned adapter and the mock still plays every turn:
+
+```sh
+# Codex: codex-acp starts `$CODEX_PATH app-server`
+CODEX_PATH=$(which mock-codex) MOCK_AGENTS_SCENARIO=fixtures/tour.json codex-acp
+
+# Claude: claude-agent-acp starts `$CLAUDE_CODE_EXECUTABLE --output-format stream-json ...`
+CLAUDE_CODE_EXECUTABLE=$(which mock-claude) MOCK_AGENTS_SCENARIO=fixtures/tour.json claude-agent-acp
+```
+
+The adapter passes no options through, so the native mocks read environment
+variables: `MOCK_AGENTS_SCENARIO` (a scenario file), `MOCK_AGENTS_CONTROL` (a
+control folder) and `MOCK_AGENTS_ASSUME_SIGNED_IN=1`. Sign in first with
+`mock-codex login` or `mock-claude auth login` in the same `CODEX_HOME` or
+`CLAUDE_CONFIG_DIR`.
+
+How it is checked: the same scenarios run through the ACP mock directly and
+through the real adapter over the native mock, and what a client sees must
+match; every frame `mock-codex app-server` sends must fit the schema the
+pinned Codex generates; and `mock-claude` must look the same to
+`claude-agent-acp` as the real Claude Code does when that talks to a local
+fake model. See [docs/native-clis.md](docs/native-clis.md).
+
 ## Fidelity
 
 | Agent | `initialize` | `session/new` | Errors |
 | --- | --- | --- | --- |
-| Claude | recorded | recorded | expired login: `-32603` with `errorKind: "authentication_failed"`; usage limit: `-32603` |
-| Codex | recorded | approximate (needs a signed-in recording) | signed out: `-32000`; expired: `-32603` with `codexErrorInfo: "unauthorized"`; limit: `codexErrorInfo: "usageLimitExceeded"` |
+| Claude | recorded | recorded | expired login: `-32603` with `errorKind: "authentication_failed"`; usage limit: `-32603` with `errorKind: "rate_limit"`; both also sent as message text, as the adapter does |
+| Codex | recorded | approximate (needs a signed-in recording) | signed out: `-32000`; expired: `-32603` with `codexErrorInfo: "unauthorized"`; limit: `codexErrorInfo: "usageLimitExceeded"`; both also sent as message text, as the adapter does |
 | OpenCode, Kiro | approximate | approximate | `-32000` |
 | Antigravity | approximate (from notes on a 1.5.25 recording) | approximate: config options `model`, `thought_level`, `mode`, tier in `_meta.antigravity.tier` | signed out: `-32000`; limit: `429` (not yet recorded); `auth/status` and `quota/read` answer `-32601` as the real one does |
 
