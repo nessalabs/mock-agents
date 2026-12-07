@@ -3,6 +3,8 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { AccountLocation, LoginState } from "../accounts/store.js"
 import type { Json, JsonObject } from "../engine/jsonrpc.js"
+import type { QueuePolicy } from "../engine/session.js"
+import type { FailureKind } from "../engine/turns.js"
 
 export interface ErrorFrame {
   readonly code: number
@@ -16,7 +18,7 @@ export interface Profile {
   readonly adapter: { readonly name: string; readonly version: string }
   readonly recorded: { readonly initialize: boolean; readonly sessionNew: boolean }
   readonly account: AccountLocation | null
-  readonly promptQueueing: boolean
+  readonly promptQueue: QueuePolicy
   readonly sessionNewNeedsLogin: boolean
   readonly fullAccessMode: string | null
   initialize(): JsonObject
@@ -25,6 +27,10 @@ export interface Profile {
   sessionNotifications(sessionId: string): JsonObject[]
   readonly signInExpired: ErrorFrame
   readonly usageLimit: ErrorFrame
+  readonly mcpToolKind?: string
+  readonly rejectCancels?: (kind: string) => boolean
+  readonly permissionShowsOldText?: boolean
+  readonly failureText?: (kind: FailureKind) => string | undefined
 }
 
 export const AUTH_REQUIRED: ErrorFrame = { code: -32000, message: "Authentication required" }

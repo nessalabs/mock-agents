@@ -1,8 +1,12 @@
 import { parseArgs } from "node:util"
 import { accountFile, readLogin, removeLogin, writeLogin } from "../accounts/store.js"
 import { serve } from "../engine/agent.js"
+import { serveClaudeStreamJson } from "../native/claude-stream-json.js"
+import { serveCodexAppServer } from "../native/codex-app-server.js"
 import { DEFAULT_SCENARIO, loadScenario } from "../fixtures/scenario.js"
 import { profileFor } from "../profiles/index.js"
+import { usageReport } from "../profiles/antigravity.js"
+import { API_KEY_SOURCE, PLAN } from "../profiles/claude-native.js"
 import type { Profile } from "../profiles/profile.js"
 
 interface Io {
@@ -18,10 +22,18 @@ const defaultIo: Io = {
 }
 
 function usage(profile: Profile): string {
-  const login = profile.agent === "codex" ? "login [status] | logout" : profile.account ? "auth status|login|logout" : ""
+  const login =
+    profile.agent === "codex"
+      ? "login [status] | logout"
+      : profile.agent === "antigravity"
+        ? "acp --login"
+        : profile.account
+          ? "auth status|login|logout"
+          : ""
   return [
     `usage: ${profile.command} acp [--scenario <file>] [--control <dir>] [--assume-signed-in]`,
     ...(login ? [`       ${profile.command} ${login} [--account <name>] [--expires-in <seconds>] [--limited] [--api-key]`] : []),
+    ...(profile.agent === "antigravity" ? [`       ${profile.command} -p "/usage" --output-format json`] : []),
     `       ${profile.command} --version`,
   ].join("\n")
 }
@@ -64,6 +76,8 @@ function loginCommand(profile: Profile, args: string[], io: Io): number {
           authMethod: login ? (login.method === "api-key" ? "api_key" : "claude.ai") : "none",
           apiProvider: "firstParty",
           ...(login ? { email: login.account } : {}),
+          ...(login && login.method === "api-key" ? { apiKeySource: API_KEY_SOURCE } : {}),
+          ...(login && login.method !== "api-key" ? { subscriptionType: PLAN } : {}),
           ...(login?.expiresAt ? { loginExpiresAt: login.expiresAt } : {}),
         },
         null,
@@ -96,6 +110,34 @@ function loginCommand(profile: Profile, args: string[], io: Io): number {
   return 2
 }
 
+function usageCommand(profile: Profile, args: string[], io: Io): number {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { "output-format": { type: "string", default: "text" } },
+  })
+  if (positionals[0] !== "/usage" || values["output-format"] !== "json") {
+    io.err(usage(profile))
+    return 2
+  }
+  const location = profile.account
+  const state = location ? readLogin(accountFile(location, io.env), new Date()) : { kind: "signed-out" as const }
+  if (state.kind !== "signed-in") {
+    io.err("Authentication required. Run `agy acp --login` to sign in.")
+    return 1
+  }
+  io.out(JSON.stringify(usageReport(state.login.limited, new Date()), null, 2))
+  return 0
+}
+
+function nativeOptions(env: NodeJS.ProcessEnv): { scenario?: ReturnType<typeof loadScenario>; control?: string; assumeSignedIn?: boolean } {
+  return {
+    ...(env["MOCK_AGENTS_SCENARIO"] ? { scenario: loadScenario(env["MOCK_AGENTS_SCENARIO"]) } : {}),
+    ...(env["MOCK_AGENTS_CONTROL"] ? { control: env["MOCK_AGENTS_CONTROL"] } : {}),
+    ...(env["MOCK_AGENTS_ASSUME_SIGNED_IN"] === "1" ? { assumeSignedIn: true } : {}),
+  }
+}
+
 export function main(agent: string, argv: string[], io: Io = defaultIo): number | "serving" {
   const profile = profileFor(agent)
   const [command, ...rest] = argv
@@ -110,6 +152,28 @@ export function main(agent: string, argv: string[], io: Io = defaultIo): number 
   if (command === "auth" && profile.agent !== "codex") return loginCommand(profile, rest, io)
   if (command === "login" && profile.agent === "codex") return loginCommand(profile, rest[0] === "status" ? rest : ["login", ...rest], io)
   if (command === "logout" && profile.agent === "codex") return loginCommand(profile, ["logout", ...rest], io)
+  if (profile.agent === "antigravity" && command === "acp" && rest.includes("--login")) {
+    return loginCommand(profile, ["login", ...rest.filter((arg) => arg !== "--login")], io)
+  }
+  if (profile.agent === "antigravity" && command === "-p") return usageCommand(profile, rest, io)
+  if (command === "app-server" && profile.agent === "codex") {
+    serveCodexAppServer({
+      profile,
+      scenario: DEFAULT_SCENARIO,
+      env: io.env,
+      exit: (code) => process.exit(code),
+      ...nativeOptions(io.env),
+    })
+    return "serving"
+  }
+  const flag = (name: string): boolean => argv.some((arg) => arg === name || arg.startsWith(`${name}=`))
+  if (profile.agent === "claude" && flag("--output-format") && flag("--input-format")) {
+    serveClaudeStreamJson(
+      { profile, scenario: DEFAULT_SCENARIO, env: io.env, exit: (code) => process.exit(code), ...nativeOptions(io.env) },
+      argv,
+    )
+    return "serving"
+  }
   if (command === "acp" || command === undefined) {
     const { values } = parseArgs({
       args: rest,

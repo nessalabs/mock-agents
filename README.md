@@ -21,6 +21,7 @@ project or Google. Agent names identify which program a mock stands in for.
 | `mock-codex` | `codex-acp` 1.12.0 and `codex` | `login`, `login status`, `logout` | `CODEX_HOME` (default `~/.codex`) |
 | `mock-opencode` | `opencode acp` 1.18.31 | none (API key) | none |
 | `mock-kiro` | `kiro-cli acp` 3.8.0 | none (API key) | none |
+| `mock-agy` | `agy acp` 1.5.25 (Antigravity) | `acp --login`; `-p "/usage" --output-format json` reads quota; ACP `logout` signs out | `HOME` (a mock file in `~/.antigravity-mock/`; the real login is a keychain item found through `HOME`) |
 
 ```sh
 npm install -g @nessalabs/mock-agents
@@ -42,13 +43,41 @@ already expired login, written `--expires-in=-1`), `--limited` (every turn hits
 the usage limit), `--api-key`. A mock never replaces or removes a login file it
 did not write.
 
+## Under the real adapter
+
+Claude and Codex ship as a Node adapter plus a native CLI that the adapter
+starts. `mock-claude` and `mock-codex` can stand in for the native CLI alone,
+so your app runs the real, pinned adapter and the mock still plays every turn:
+
+```sh
+# Codex: codex-acp starts `$CODEX_PATH app-server`
+CODEX_PATH=$(which mock-codex) MOCK_AGENTS_SCENARIO=fixtures/tour.json codex-acp
+
+# Claude: claude-agent-acp starts `$CLAUDE_CODE_EXECUTABLE --output-format stream-json ...`
+CLAUDE_CODE_EXECUTABLE=$(which mock-claude) MOCK_AGENTS_SCENARIO=fixtures/tour.json claude-agent-acp
+```
+
+The adapter passes no options through, so the native mocks read environment
+variables: `MOCK_AGENTS_SCENARIO` (a scenario file), `MOCK_AGENTS_CONTROL` (a
+control folder) and `MOCK_AGENTS_ASSUME_SIGNED_IN=1`. Sign in first with
+`mock-codex login` or `mock-claude auth login` in the same `CODEX_HOME` or
+`CLAUDE_CONFIG_DIR`.
+
+How it is checked: the same scenarios run through the ACP mock directly and
+through the real adapter over the native mock, and what a client sees must
+match; every frame `mock-codex app-server` sends must fit the schema the
+pinned Codex generates; and `mock-claude` must look the same to
+`claude-agent-acp` as the real Claude Code does when that talks to a local
+fake model. See [docs/native-clis.md](docs/native-clis.md).
+
 ## Fidelity
 
 | Agent | `initialize` | `session/new` | Errors |
 | --- | --- | --- | --- |
-| Claude | recorded | recorded | expired login: `-32603` with `errorKind: "authentication_failed"`; usage limit: `-32603` |
-| Codex | recorded | approximate (needs a signed-in recording) | signed out: `-32000`; expired: `-32603` with `codexErrorInfo: "unauthorized"`; limit: `codexErrorInfo: "usageLimitExceeded"` |
+| Claude | recorded | recorded | expired login: `-32603` with `errorKind: "authentication_failed"`; usage limit: `-32603` with `errorKind: "rate_limit"`; both also sent as message text, as the adapter does |
+| Codex | recorded | approximate (needs a signed-in recording) | signed out: `-32000`; expired: `-32603` with `codexErrorInfo: "unauthorized"`; limit: `codexErrorInfo: "usageLimitExceeded"`; both also sent as message text, as the adapter does |
 | OpenCode, Kiro | approximate | approximate | `-32000` |
+| Antigravity | approximate (from notes on a 1.5.25 recording) | approximate: config options `model`, `thought_level`, `mode`, tier in `_meta.antigravity.tier` | signed out: `-32000`; limit: `429` (not yet recorded); `auth/status` and `quota/read` answer `-32601` as the real one does |
 
 Recordings live in `recordings/`, cleaned of session ids and local paths.
 
@@ -75,7 +104,7 @@ contains its `when`; one turn without `when` answers every other prompt.
 | `text` | `agent_message_chunk` per chunk, one message id; `delayMs` waits between chunks, not before the first |
 | `thought` | `agent_thought_chunk` per chunk |
 | `plan` | a `plan` update with `entries` |
-| `tool` | a tool call, `in_progress`, then `completed` (or `status`); with `call: { server, tool, arguments }` it really calls that stdio MCP server from the session's `mcpServers` |
+| `tool` | a tool call, `in_progress`, then `completed` (or `status`); with `call: { server, tool, arguments }` it really calls that MCP server from the session's `mcpServers` (stdio, streamable `http` or legacy `sse`) |
 | `permission` | announces a call and sends `session/request_permission`; runs `allow`, `deny` or `cancelled` steps by the answer; asks nothing in the agent's full-access mode |
 | `edit` | writes `newText` to `path` inside the session folder and reports a diff |
 | `run` | runs `script` with `/bin/sh` in the session folder as an `execute` tool call |
@@ -91,8 +120,11 @@ A scenario is checked when it loads: an unknown step or field, or a field
 of the wrong type, stops the process before it serves anything. A bad
 `next-turn.json` fails only the prompt that reads it, with `-32603`.
 
-Tool `call` steps reach stdio MCP servers only. A server that cannot start
-fails that tool call; a cancel stops a call that is still waiting.
+Tool `call` steps reach the session's MCP servers over stdio, streamable HTTP
+(JSON or event-stream answers, `Mcp-Session-Id` kept, `DELETE` on close) and
+legacy SSE (the `endpoint` event names where to post), with the headers the
+client gave. A server that cannot start or be reached fails that tool call; a
+cancel stops a call that is still waiting.
 
 ## Control folder
 

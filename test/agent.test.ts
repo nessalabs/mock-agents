@@ -6,6 +6,7 @@ import { test } from "node:test"
 import type { JsonObject } from "../src/engine/jsonrpc.js"
 import { RpcError } from "../src/engine/jsonrpc.js"
 import { Client, Wire, command, fixture, folder, scenarioFile } from "./client.js"
+import { legacySseServer, streamableServer } from "./http-mcp.js"
 
 function signedIn(agent: "claude" | "codex", extra: string[] = []): NodeJS.ProcessEnv {
   const home = folder(`${agent}-home`)
@@ -26,7 +27,7 @@ test("mock-claude answers initialize with the recorded handshake and its auth st
   })
   await new Promise((resolve) => setTimeout(resolve, 20))
   assert.deepEqual(client.notifications[0]?.params, {
-    authStatus: { kind: "subscription", label: "work@example.com" },
+    authStatus: { kind: "account", label: "Claude Max", account: { plan: "max", email: "work@example.com" } },
   })
   await client.stop()
 })
@@ -150,7 +151,8 @@ test("signed out, expired and limited accounts answer with each agent's own fram
   const limited = new Client("codex", [], signedIn("codex", ["--limited"]))
   const limitedSession = await limited.start(folder("cwd"))
   await assert.rejects(limited.prompt(limitedSession, "hi"), (error: RpcError) => {
-    assert.deepEqual(error.data, { codexErrorInfo: "usageLimitExceeded" })
+    assert.deepEqual((error.data as JsonObject)["codexErrorInfo"], "usageLimitExceeded")
+    assert.match(String((error.data as JsonObject)["message"]), /usage limit/)
     return true
   })
   await limited.stop()
@@ -359,4 +361,111 @@ test("login refuses a login path that is a link, even a dangling one", () => {
   const result = command("claude", ["auth", "login"], { CLAUDE_CONFIG_DIR: home })
   assert.equal(result.code, 2)
   assert.equal(existsSync(target), false)
+})
+
+async function webTurn(server: JsonObject): Promise<{ client: Client; sessionId: string }> {
+  const client = new Client("claude", ["--scenario", scenarioFile({
+    turns: [{ steps: [{ do: "tool", title: "Web", call: { server: "web", tool: "fetch", arguments: { page: 1 } } }, { do: "end" }] }],
+  }), "--assume-signed-in"], {})
+  await client.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
+  const opened = (await client.call("session/new", { cwd: folder("cwd"), mcpServers: [server] })) as JsonObject
+  return { client, sessionId: String(opened["sessionId"]) }
+}
+
+function lastToolUpdate(client: Client): JsonObject {
+  return client.updates.at(-1)?.["update"] as JsonObject
+}
+
+for (const stream of [false, true]) {
+  test(`a tool step calls a streamable HTTP MCP server (${stream ? "event stream" : "JSON"} answers) with its headers`, async () => {
+    const server = await streamableServer({ stream })
+    const { client, sessionId } = await webTurn({ type: "http", name: "web", url: server.url, headers: [{ name: "authorization", value: "Bearer test" }] })
+    const result = (await client.prompt(sessionId, "go")) as JsonObject
+    assert.equal(result["stopReason"], "end_turn")
+    const last = lastToolUpdate(client)
+    assert.equal(last["status"], "completed")
+    assert.match(JSON.stringify(last["content"]), /web \{\\"page\\":1\}/)
+    assert.deepEqual(server.seen.slice(0, 3).map((entry) => entry.method), ["initialize", "notifications/initialized", "tools/call"])
+    assert.equal(server.seen[2]?.headers["authorization"], "Bearer test")
+    assert.equal(server.seen[2]?.headers["mcp-session-id"], "session-1")
+    await client.stop()
+    assert.equal(server.seen.at(-1)?.method, "DELETE")
+    await server.close()
+  })
+}
+
+test("a tool step calls a legacy SSE MCP server through the endpoint it announces", async () => {
+  const server = await legacySseServer()
+  const { client, sessionId } = await webTurn({ type: "sse", name: "web", url: server.url, headers: [] })
+  await client.prompt(sessionId, "go")
+  const last = lastToolUpdate(client)
+  assert.equal(last["status"], "completed")
+  assert.match(JSON.stringify(last["content"]), /web \{\\"page\\":1\}/)
+  assert.deepEqual(server.seen.map((entry) => entry.method), ["GET", "initialize", "notifications/initialized", "tools/call"])
+  await client.stop()
+  await server.close()
+})
+
+test("a cancel during an unanswered HTTP MCP call ends the turn as cancelled", async () => {
+  const server = await streamableServer({ silentTools: true })
+  const { client, sessionId } = await webTurn({ type: "http", name: "web", url: server.url, headers: [] })
+  const turn = client.prompt(sessionId, "go")
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  client.peer.notify("session/cancel", { sessionId })
+  assert.deepEqual(await turn, { stopReason: "cancelled" })
+  await client.stop()
+  await server.close()
+})
+
+test("an HTTP MCP server that cannot be reached fails the tool call", async () => {
+  const server = await streamableServer()
+  await server.close()
+  const { client, sessionId } = await webTurn({ type: "http", name: "web", url: server.url, headers: [] })
+  assert.equal(((await client.prompt(sessionId, "go")) as JsonObject)["stopReason"], "end_turn")
+  assert.equal(lastToolUpdate(client)["status"], "failed")
+  await client.stop()
+})
+
+test("mock-agy signs in from the terminal, shows its tier and reports usage", async () => {
+  const home = folder("agy-home")
+  const env = { HOME: home }
+  const out = new Client("antigravity", [], env)
+  const init = (await out.call("initialize", { protocolVersion: 1, clientCapabilities: {} })) as JsonObject
+  assert.deepEqual(init["agentInfo"], { name: "Antigravity ACP Server", version: "1.5.25" })
+  const terminal = (init["authMethods"] as JsonObject[]).find((method) => method["id"] === "terminal-login")
+  assert.deepEqual(terminal?.["args"], ["--login"])
+  await assert.rejects(out.call("session/new", { cwd: folder("cwd"), mcpServers: [] }), (error: RpcError) => error.code === -32000)
+  await assert.rejects(out.call("auth/status", {}), (error: RpcError) => error.code === -32601)
+  await out.stop()
+  assert.equal(command("agy", ["-p", "/usage", "--output-format", "json"], env).code, 1)
+
+  assert.equal(command("agy", ["acp", "--login", "--account", "me@example.com"], env).code, 0, "acp --login signs in")
+  const usage = command("agy", ["-p", "/usage", "--output-format", "json"], env)
+  assert.equal(usage.code, 0, usage.stderr)
+  const buckets = (JSON.parse(usage.stdout).command.data.groups as Array<{ buckets: Array<{ id: string; remaining_fraction: number }> }>).flatMap((group) => group.buckets)
+  assert.deepEqual(buckets.map((bucket) => bucket.id), ["gemini-weekly", "gemini-5h", "3p-weekly", "3p-5h"])
+  assert.ok(buckets.every((bucket) => bucket.remaining_fraction === 1))
+
+  const signedIn = new Client("antigravity", [], env)
+  await signedIn.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
+  const opened = (await signedIn.call("session/new", { cwd: folder("cwd"), mcpServers: [] })) as JsonObject
+  assert.equal(((opened["_meta"] as JsonObject)["antigravity"] as JsonObject)["tier"] !== undefined, true)
+  const ids = (opened["configOptions"] as JsonObject[]).map((option) => option["id"])
+  assert.deepEqual(ids, ["model", "thought_level", "mode"])
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.ok(signedIn.kinds().includes("usage_update"))
+  await signedIn.call("logout", {})
+  await assert.rejects(signedIn.call("session/new", { cwd: folder("cwd"), mcpServers: [] }), (error: RpcError) => error.code === -32000)
+  await signedIn.stop()
+})
+
+test("a limited mock-agy login fails a turn with its quota error and shows no quota left", async () => {
+  const env = { HOME: folder("agy-limited") }
+  assert.equal(command("agy", ["acp", "--login", "--limited"], env).code, 0)
+  const usage = JSON.parse(command("agy", ["-p", "/usage", "--output-format", "json"], env).stdout)
+  assert.equal(usage.command.data.groups[0].buckets[0].remaining_fraction, 0)
+  const client = new Client("antigravity", [], env)
+  const sessionId = await client.start(folder("cwd"))
+  await assert.rejects(client.prompt(sessionId, "hi"), (error: RpcError) => error.code === 429)
+  await client.stop()
 })

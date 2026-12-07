@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url"
 import { type Json, type JsonObject, Peer } from "../src/engine/jsonrpc.js"
 
 export const cli = (agent: string): string =>
-  fileURLToPath(new URL(`../src/cli/mock-${agent}.js`, import.meta.url))
+  fileURLToPath(new URL(`../src/cli/mock-${agent === "antigravity" ? "agy" : agent}.js`, import.meta.url))
 
 export const fixture = (name: string): string =>
   fileURLToPath(new URL(`../../test/fixtures/${name}`, import.meta.url))

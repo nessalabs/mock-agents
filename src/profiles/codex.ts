@@ -1,5 +1,6 @@
 import type { LoginState } from "../accounts/store.js"
 import type { JsonObject } from "../engine/jsonrpc.js"
+import { UNAUTHORIZED_MESSAGE, USAGE_LIMIT_MESSAGE, acpFrame } from "./codex-failures.js"
 import { type Profile, clone, recording, resultOf } from "./profile.js"
 
 const frames = recording("codex-acp-1.12.0.handshake.json")
@@ -16,16 +17,16 @@ export const codex: Profile = {
   adapter: { name: "@agentclientprotocol/codex-acp", version: "1.12.0" },
   recorded: { initialize: true, sessionNew: false },
   account: { variable: "CODEX_HOME", fallback: ".codex", file: "auth.json" },
-  promptQueueing: false,
+  promptQueue: "keep",
   sessionNewNeedsLogin: true,
   fullAccessMode: "agent-full-access",
   initialize: () => clone(resultOf(frames, 1)),
   authStatus(login: LoginState): JsonObject {
-    if (login.kind === "signed-in") {
-      return { authStatus: { kind: login.login.method === "api-key" ? "api-key" : "chat-gpt", label: login.login.account } }
-    }
-    return { authStatus: { kind: "none", label: "Not logged in" } }
+    if (login.kind !== "signed-in") return { authStatus: { kind: "none", label: "Not logged in" } }
+    if (login.login.method === "api-key") return { authStatus: { kind: "api_key", label: "OpenAI API key" } }
+    return { authStatus: { kind: "account", label: "ChatGPT Plus", account: { email: login.login.account, plan: "plus" } } }
   },
+
   sessionNew: (sessionId: string) => ({
     sessionId,
     modes: { currentModeId: "auto", availableModes: MODES },
@@ -60,14 +61,10 @@ export const codex: Profile = {
     ],
   }),
   sessionNotifications: () => [],
-  signInExpired: {
-    code: -32603,
-    message: "unauthorized",
-    data: { message: "unauthorized", codexErrorInfo: "unauthorized" },
-  },
-  usageLimit: {
-    code: -32603,
-    message: "Usage limit exceeded",
-    data: { codexErrorInfo: "usageLimitExceeded" },
-  },
+  signInExpired: acpFrame(UNAUTHORIZED_MESSAGE, "unauthorized"),
+  usageLimit: acpFrame(USAGE_LIMIT_MESSAGE, "usageLimitExceeded"),
+  mcpToolKind: "execute",
+  rejectCancels: (kind) => kind === "edit",
+  failureText: (kind) =>
+    kind === "usage-limit" ? `${USAGE_LIMIT_MESSAGE}\n\n` : kind === "sign-in-expired" ? `${UNAUTHORIZED_MESSAGE}\n\n` : undefined,
 }

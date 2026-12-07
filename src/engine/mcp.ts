@@ -2,37 +2,61 @@ import { spawn, type ChildProcess } from "node:child_process"
 import { type Json, type JsonObject, Peer, RpcError } from "./jsonrpc.js"
 
 const STOP_GRACE_MS = 1000
+const PROTOCOL_VERSION = "2025-06-18"
+const CLIENT_INFO = { name: "mock-agents", version: "0.1.0" }
 
-export interface StdioServer {
-  readonly name: string
-  readonly command: string
-  readonly args: readonly string[]
-  readonly env: Readonly<Record<string, string>>
+export type McpServer =
+  | {
+      readonly transport: "stdio"
+      readonly name: string
+      readonly command: string
+      readonly args: readonly string[]
+      readonly env: Readonly<Record<string, string>>
+    }
+  | {
+      readonly transport: "http" | "sse"
+      readonly name: string
+      readonly url: string
+      readonly headers: Readonly<Record<string, string>>
+    }
+
+type RemoteServer = Extract<McpServer, { url: string }>
+
+function pairs(listed: Json | undefined): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!Array.isArray(listed)) return out
+  for (const entry of listed) {
+    if (typeof entry === "object" && entry !== null && !Array.isArray(entry)) {
+      out[String(entry["name"])] = String(entry["value"])
+    }
+  }
+  return out
 }
 
-export function stdioServers(mcpServers: Json): StdioServer[] {
-  if (!Array.isArray(mcpServers)) return []
-  return mcpServers.flatMap((raw) => {
+export function mcpServers(listed: Json): McpServer[] {
+  if (!Array.isArray(listed)) return []
+  return listed.flatMap((raw): McpServer[] => {
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return []
-    if (typeof raw["command"] !== "string" || typeof raw["name"] !== "string") return []
-    const env: Record<string, string> = {}
-    const listed = raw["env"]
-    if (Array.isArray(listed)) {
-      for (const entry of listed) {
-        if (typeof entry === "object" && entry !== null && !Array.isArray(entry)) {
-          env[String(entry["name"])] = String(entry["value"])
-        }
-      }
+    if (typeof raw["name"] !== "string") return []
+    const type = raw["type"]
+    if ((type === "http" || type === "sse") && typeof raw["url"] === "string") {
+      return [{ transport: type, name: raw["name"], url: raw["url"], headers: pairs(raw["headers"]) }]
     }
+    if (type !== undefined && type !== "stdio") return []
+    if (typeof raw["command"] !== "string") return []
     const args = Array.isArray(raw["args"]) ? raw["args"].map(String) : []
-    return [{ name: raw["name"], command: raw["command"], args, env }]
+    return [{ transport: "stdio", name: raw["name"], command: raw["command"], args, env: pairs(raw["env"]) }]
   })
 }
 
+function cancelled(): RpcError {
+  return new RpcError(-32800, "Request cancelled")
+}
+
 function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(new RpcError(-32800, "Request cancelled"))
+  if (signal.aborted) return Promise.reject(cancelled())
   return new Promise<T>((resolve, reject) => {
-    const stop = (): void => reject(new RpcError(-32800, "Request cancelled"))
+    const stop = (): void => reject(cancelled())
     signal.addEventListener("abort", stop, { once: true })
     work.then(
       (value) => {
@@ -47,20 +71,34 @@ function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   })
 }
 
-class Connection {
+interface Connection {
+  call(tool: string, args: JsonObject, signal: AbortSignal): Promise<JsonObject>
+  stop(): Promise<void>
+}
+
+class StdioConnection implements Connection {
   private readonly ready: Promise<void>
 
   constructor(
-    readonly child: ChildProcess,
+    private readonly child: ChildProcess,
     private readonly peer: Peer,
   ) {
     this.ready = this.peer
-      .request("initialize", {
-        protocolVersion: "2025-06-18",
-        capabilities: {},
-        clientInfo: { name: "mock-agents", version: "0.1.0" },
-      })
+      .request("initialize", { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: CLIENT_INFO })
       .result.then(() => this.peer.notify("notifications/initialized", {}))
+  }
+
+  static start(server: Extract<McpServer, { transport: "stdio" }>): StdioConnection {
+    const child = spawn(server.command, [...server.args], {
+      env: { ...process.env, ...server.env },
+      stdio: ["pipe", "pipe", "inherit"],
+    })
+    if (!child.stdin || !child.stdout) throw new Error(`could not start MCP server ${server.name}`)
+    const peer = new Peer(child.stdout, child.stdin)
+    child.stdin.on("error", () => child.kill())
+    child.on("error", () => peer.close())
+    child.on("exit", () => peer.close())
+    return new StdioConnection(child, peer)
   }
 
   async call(tool: string, args: JsonObject, signal: AbortSignal): Promise<JsonObject> {
@@ -73,30 +111,265 @@ class Connection {
       if (signal.aborted) this.peer.forget(request.id)
     }
   }
+
+  stop(): Promise<void> {
+    const child = this.child
+    return new Promise<void>((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) {
+        resolve()
+        return
+      }
+      const force = setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS)
+      child.once("exit", () => {
+        clearTimeout(force)
+        resolve()
+      })
+      child.stdin?.end()
+      child.kill()
+    })
+  }
+}
+
+interface SseEvent {
+  readonly event: string
+  readonly data: string
+}
+
+async function* sseEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<SseEvent> {
+  const decoder = new TextDecoder()
+  let buffer = ""
+  let event = "message"
+  let data: string[] = []
+  for await (const chunk of body) {
+    buffer += decoder.decode(chunk, { stream: true })
+    let newline = buffer.indexOf("\n")
+    while (newline !== -1) {
+      const line = buffer.slice(0, newline).replace(/\r$/, "")
+      buffer = buffer.slice(newline + 1)
+      if (line === "") {
+        if (data.length > 0) yield { event, data: data.join("\n") }
+        event = "message"
+        data = []
+      } else if (line.startsWith("event:")) {
+        event = line.slice(6).trim()
+      } else if (line.startsWith("data:")) {
+        data.push(line.slice(5).replace(/^ /, ""))
+      }
+      newline = buffer.indexOf("\n")
+    }
+  }
+}
+
+function answerOf(message: JsonObject): Json {
+  const error = message["error"]
+  if (typeof error === "object" && error !== null && !Array.isArray(error)) {
+    throw new RpcError(Number(error["code"] ?? -32603), String(error["message"] ?? ""), error["data"])
+  }
+  return message["result"] ?? null
+}
+
+function parsed(text: string): JsonObject | undefined {
+  try {
+    const value = JSON.parse(text) as unknown
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as JsonObject) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function unreachable(server: string, error: unknown): RpcError {
+  return error instanceof RpcError ? error : new RpcError(-32603, `MCP server ${server} could not be reached: ${String(error)}`)
+}
+
+class HttpConnection implements Connection {
+  private session: string | undefined
+  private nextId = 1
+  private readonly ready: Promise<void>
+  private readonly stopped = new AbortController()
+
+  constructor(private readonly server: RemoteServer) {
+    this.ready = this.request("initialize", { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: CLIENT_INFO }, this.stopped.signal)
+      .then(() => this.post({ jsonrpc: "2.0", method: "notifications/initialized" }, this.stopped.signal))
+      .then((response) => response.body?.cancel())
+    this.ready.catch(() => undefined)
+  }
+
+  private headers(): Record<string, string> {
+    const headers: Record<string, string> = {
+      ...this.server.headers,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "mcp-protocol-version": PROTOCOL_VERSION,
+    }
+    if (this.session !== undefined) headers["mcp-session-id"] = this.session
+    return headers
+  }
+
+  private async post(message: JsonObject, signal: AbortSignal): Promise<Response> {
+    const response = await fetch(this.server.url, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify(message),
+      signal: AbortSignal.any([signal, this.stopped.signal]),
+    })
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new RpcError(-32603, `MCP server ${this.server.name} answered HTTP ${response.status}`)
+    }
+    const session = response.headers.get("mcp-session-id")
+    if (session !== null) this.session = session
+    return response
+  }
+
+  private async request(method: string, params: JsonObject, signal: AbortSignal): Promise<Json> {
+    const id = this.nextId++
+    try {
+      const response = await this.post({ jsonrpc: "2.0", id, method, params }, signal)
+      const type = response.headers.get("content-type") ?? ""
+      if (type.includes("text/event-stream") && response.body) {
+        for await (const event of sseEvents(response.body)) {
+          const message = parsed(event.data)
+          if (message && message["id"] === id) return answerOf(message)
+        }
+        throw new RpcError(-32603, `MCP server ${this.server.name} closed the stream without an answer`)
+      }
+      const message = parsed(await response.text())
+      if (!message) throw new RpcError(-32603, `MCP server ${this.server.name} sent no JSON-RPC answer`)
+      return answerOf(message)
+    } catch (error) {
+      if (signal.aborted) throw cancelled()
+      throw unreachable(this.server.name, error)
+    }
+  }
+
+  async call(tool: string, args: JsonObject, signal: AbortSignal): Promise<JsonObject> {
+    await abortable(this.ready, signal)
+    const result = await this.request("tools/call", { name: tool, arguments: args }, signal)
+    return (result ?? {}) as JsonObject
+  }
+
+  async stop(): Promise<void> {
+    this.stopped.abort()
+    if (this.session === undefined) return
+    try {
+      const response = await fetch(this.server.url, {
+        method: "DELETE",
+        headers: this.headers(),
+        signal: AbortSignal.timeout(STOP_GRACE_MS),
+      })
+      await response.body?.cancel()
+    } catch {
+      return
+    }
+  }
+}
+
+type Waiter = { resolve: (value: Json) => void; reject: (error: RpcError) => void }
+
+class SseConnection implements Connection {
+  private readonly stopped = new AbortController()
+  private readonly waiting = new Map<number, Waiter>()
+  private readonly endpoint: Promise<string>
+  private readonly ready: Promise<void>
+  private nextId = 1
+  private failure: RpcError | undefined
+
+  constructor(private readonly server: RemoteServer) {
+    this.endpoint = new Promise<string>((resolve, reject) => {
+      this.listen(resolve).catch((error: unknown) => {
+        const failure = new RpcError(-32603, `MCP server ${server.name} stream closed: ${String(error)}`)
+        this.failure = failure
+        reject(failure)
+        for (const waiter of this.waiting.values()) waiter.reject(failure)
+        this.waiting.clear()
+      })
+    })
+    this.endpoint.catch(() => undefined)
+    this.ready = this.request("initialize", { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: CLIENT_INFO }, this.stopped.signal)
+      .then(() => this.send({ jsonrpc: "2.0", method: "notifications/initialized" }))
+    this.ready.catch(() => undefined)
+  }
+
+  private async listen(found: (endpoint: string) => void): Promise<void> {
+    const response = await fetch(this.server.url, {
+      headers: { ...this.server.headers, accept: "text/event-stream" },
+      signal: this.stopped.signal,
+    })
+    if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`)
+    for await (const event of sseEvents(response.body)) {
+      if (event.event === "endpoint") {
+        found(new URL(event.data, this.server.url).href)
+        continue
+      }
+      const message = parsed(event.data)
+      const id = message?.["id"]
+      if (!message || typeof id !== "number") continue
+      const waiter = this.waiting.get(id)
+      if (!waiter) continue
+      this.waiting.delete(id)
+      try {
+        waiter.resolve(answerOf(message))
+      } catch (error) {
+        waiter.reject(unreachable(this.server.name, error))
+      }
+    }
+    throw new Error("stream ended")
+  }
+
+  private async send(message: JsonObject): Promise<void> {
+    const endpoint = await this.endpoint
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: { ...this.server.headers, "content-type": "application/json" },
+      body: JSON.stringify(message),
+      signal: this.stopped.signal,
+    })
+    await response.body?.cancel()
+    if (!response.ok) throw new RpcError(-32603, `MCP server ${this.server.name} answered HTTP ${response.status}`)
+  }
+
+  private request(method: string, params: JsonObject, signal: AbortSignal): Promise<Json> {
+    if (this.failure) return Promise.reject(this.failure)
+    const id = this.nextId++
+    const answer = new Promise<Json>((resolve, reject) => this.waiting.set(id, { resolve, reject }))
+    this.send({ jsonrpc: "2.0", id, method, params }).catch((error: unknown) => {
+      const waiter = this.waiting.get(id)
+      this.waiting.delete(id)
+      waiter?.reject(unreachable(this.server.name, error))
+    })
+    return abortable(answer, signal).finally(() => {
+      if (signal.aborted) this.waiting.delete(id)
+    })
+  }
+
+  async call(tool: string, args: JsonObject, signal: AbortSignal): Promise<JsonObject> {
+    await abortable(this.ready, signal)
+    const result = await this.request("tools/call", { name: tool, arguments: args }, signal)
+    return (result ?? {}) as JsonObject
+  }
+
+  stop(): Promise<void> {
+    this.stopped.abort()
+    return Promise.resolve()
+  }
 }
 
 export class McpClients {
   private readonly connections = new Map<string, Connection>()
 
-  constructor(private readonly servers: readonly StdioServer[]) {}
+  constructor(private readonly servers: readonly McpServer[]) {}
 
   private connection(name: string): Connection {
     const existing = this.connections.get(name)
     if (existing) return existing
     const server = this.servers.find((candidate) => candidate.name === name)
-    if (!server) {
-      throw new RpcError(-32602, `the session has no stdio MCP server named "${name}"`)
-    }
-    const child = spawn(server.command, [...server.args], {
-      env: { ...process.env, ...server.env },
-      stdio: ["pipe", "pipe", "inherit"],
-    })
-    if (!child.stdin || !child.stdout) throw new Error(`could not start MCP server ${name}`)
-    const peer = new Peer(child.stdout, child.stdin)
-    child.stdin.on("error", () => child.kill())
-    child.on("error", () => peer.close())
-    child.on("exit", () => peer.close())
-    const connection = new Connection(child, peer)
+    if (!server) throw new RpcError(-32602, `the session has no MCP server named "${name}"`)
+    const connection =
+      server.transport === "stdio"
+        ? StdioConnection.start(server)
+        : server.transport === "http"
+          ? new HttpConnection(server)
+          : new SseConnection(server)
     this.connections.set(name, connection)
     return connection
   }
@@ -106,23 +379,8 @@ export class McpClients {
   }
 
   async stop(): Promise<void> {
-    const exits = [...this.connections.values()].map(
-      ({ child }) =>
-        new Promise<void>((resolve) => {
-          if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) {
-            resolve()
-            return
-          }
-          const force = setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS)
-          child.once("exit", () => {
-            clearTimeout(force)
-            resolve()
-          })
-          child.stdin?.end()
-          child.kill()
-        }),
-    )
+    const connections = [...this.connections.values()]
     this.connections.clear()
-    await Promise.all(exits)
+    await Promise.all(connections.map((connection) => connection.stop()))
   }
 }
