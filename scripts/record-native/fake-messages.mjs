@@ -1,33 +1,10 @@
 import { createServer } from "node:http"
 
-function sse(res, events) {
-  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
-  for (const event of events) res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
-  res.end()
-}
+import { messages } from "../../dist/src/fixture/provider-streams.js"
 
-function stream(reply, n) {
-  const blocks = reply.blocks ?? []
-  const events = [
-    {
-      type: "message_start",
-      message: { id: `msg_${n}`, type: "message", role: "assistant", model: "claude-mock", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } },
-    },
-  ]
-  blocks.forEach((block, index) => {
-    if (block.text !== undefined) {
-      events.push({ type: "content_block_start", index, content_block: { type: "text", text: "" } })
-      events.push({ type: "content_block_delta", index, delta: { type: "text_delta", text: block.text } })
-    } else {
-      events.push({ type: "content_block_start", index, content_block: { type: "tool_use", id: `toolu_${n}_${index}`, name: block.tool, input: {} } })
-      events.push({ type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: JSON.stringify(block.input) } })
-    }
-    events.push({ type: "content_block_stop", index })
-  })
-  const toolUse = blocks.some((block) => block.tool !== undefined)
-  events.push({ type: "message_delta", delta: { stop_reason: toolUse ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 5 } })
-  events.push({ type: "message_stop" })
-  return events
+function stream(res, reply, turn) {
+  const items = (reply.blocks ?? []).map(block => block.text !== undefined ? {chunks:[block.text]} : {name:block.tool,args:block.input})
+  messages(res, "claude-mock", String(turn), items, true)
 }
 
 export async function fakeMessages(pick, log = () => undefined) {
@@ -45,7 +22,7 @@ export async function fakeMessages(pick, log = () => undefined) {
       }
       const main = Array.isArray(request.tools) && request.tools.length > 0
       if (!main) {
-        sse(res, stream({ blocks: [{ text: "Mock title" }] }, 0))
+        stream(res, { blocks: [{ text: "Mock title" }] }, 0)
         return
       }
       turns += 1
@@ -56,7 +33,7 @@ export async function fakeMessages(pick, log = () => undefined) {
         return
       }
       if (reply.hang) return
-      sse(res, stream(reply, turns))
+      stream(res, reply, turns)
     })
   })
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))

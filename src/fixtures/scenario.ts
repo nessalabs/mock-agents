@@ -29,6 +29,7 @@ export type Step =
       readonly status?: "completed" | "failed"
       readonly output?: string
       readonly locations?: readonly string[]
+      readonly requireApproval?: boolean
       readonly call?: McpCall
       readonly save?: string
     }
@@ -44,7 +45,7 @@ export type Step =
   | { readonly do: "run"; readonly script: string; readonly save?: string; readonly title?: string }
   | { readonly do: "pause"; readonly ms: number }
   | { readonly do: "wait-cancel" }
-  | { readonly do: "fail"; readonly message?: string }
+  | { readonly do: "fail"; readonly message?: string; readonly rpc?: { code: number; data?: Json } }
   | { readonly do: "usage-limit" }
   | { readonly do: "auth-required" }
   | { readonly do: "sign-in-expired" }

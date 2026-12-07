@@ -71,8 +71,10 @@ function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   })
 }
 
+interface CallOptions { meta?: JsonObject; notifyCancel?: boolean }
+
 interface Connection {
-  call(tool: string, args: JsonObject, signal: AbortSignal): Promise<JsonObject>
+  call(tool: string, args: JsonObject, signal: AbortSignal, options?: CallOptions): Promise<JsonObject>
   stop(): Promise<void>
 }
 
@@ -101,14 +103,17 @@ class StdioConnection implements Connection {
     return new StdioConnection(child, peer)
   }
 
-  async call(tool: string, args: JsonObject, signal: AbortSignal): Promise<JsonObject> {
+  async call(tool: string, args: JsonObject, signal: AbortSignal, options?: CallOptions): Promise<JsonObject> {
     await abortable(this.ready, signal)
-    const request = this.peer.request("tools/call", { name: tool, arguments: args })
+    const request = this.peer.request("tools/call", { name: tool, arguments: args, ...(options?.meta ? { _meta: options.meta } : {}) })
     try {
       const result = await abortable(request.result, signal)
       return (result ?? {}) as JsonObject
     } finally {
-      if (signal.aborted) this.peer.forget(request.id)
+      if (signal.aborted) {
+        if (options?.notifyCancel) this.peer.notify("notifications/cancelled", { requestId: request.id })
+        this.peer.forget(request.id)
+      }
     }
   }
 
@@ -221,7 +226,7 @@ class HttpConnection implements Connection {
     return response
   }
 
-  private async request(method: string, params: JsonObject, signal: AbortSignal): Promise<Json> {
+  private async request(method: string, params: JsonObject, signal: AbortSignal, notifyCancel = false): Promise<Json> {
     const id = this.nextId++
     try {
       const response = await this.post({ jsonrpc: "2.0", id, method, params }, signal)
@@ -237,14 +242,17 @@ class HttpConnection implements Connection {
       if (!message) throw new RpcError(-32603, `MCP server ${this.server.name} sent no JSON-RPC answer`)
       return answerOf(message)
     } catch (error) {
-      if (signal.aborted) throw cancelled()
+      if (signal.aborted) {
+        if (notifyCancel) await this.post({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } }, AbortSignal.timeout(1000)).then(r => r.body?.cancel()).catch(() => {})
+        throw cancelled()
+      }
       throw unreachable(this.server.name, error)
     }
   }
 
-  async call(tool: string, args: JsonObject, signal: AbortSignal): Promise<JsonObject> {
+  async call(tool: string, args: JsonObject, signal: AbortSignal, options?: CallOptions): Promise<JsonObject> {
     await abortable(this.ready, signal)
-    const result = await this.request("tools/call", { name: tool, arguments: args }, signal)
+    const result = await this.request("tools/call", { name: tool, arguments: args, ...(options?.meta ? { _meta: options.meta } : {}) }, signal, options?.notifyCancel)
     return (result ?? {}) as JsonObject
   }
 
@@ -342,9 +350,9 @@ class SseConnection implements Connection {
     })
   }
 
-  async call(tool: string, args: JsonObject, signal: AbortSignal): Promise<JsonObject> {
+  async call(tool: string, args: JsonObject, signal: AbortSignal, options?: CallOptions): Promise<JsonObject> {
     await abortable(this.ready, signal)
-    const result = await this.request("tools/call", { name: tool, arguments: args }, signal)
+    const result = await this.request("tools/call", { name: tool, arguments: args, ...(options?.meta ? { _meta: options.meta } : {}) }, signal)
     return (result ?? {}) as JsonObject
   }
 
@@ -374,8 +382,8 @@ export class McpClients {
     return connection
   }
 
-  call(server: string, tool: string, args: JsonObject, signal: AbortSignal): Promise<JsonObject> {
-    return this.connection(server).call(tool, args, signal)
+  call(server: string, tool: string, args: JsonObject, signal: AbortSignal, options?: CallOptions): Promise<JsonObject> {
+    return this.connection(server).call(tool, args, signal, options)
   }
 
   async stop(): Promise<void> {

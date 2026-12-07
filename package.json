@@ -26,15 +26,19 @@
   ],
   "scripts": {
     "build": "tsc -p .",
-    "test": "tsc -p . && node --test --test-timeout=20000 \"dist/test/**/*.test.js\"",
-    "check": "tsc -p . --noEmit"
+    "test": "tsc -p . && node --test --test-timeout=20000 \"dist/test/**/*.test.js\" && node --test --test-timeout=900000 dist/test/fixture-cli.js",
+    "check": "tsc -p . --noEmit",
+    "test:cli": "tsc -p . && node --test --test-timeout=900000 dist/test/fixture-cli.js"
   },
   "devDependencies": {
     "@agentclientprotocol/claude-agent-acp": "0.76.0",
     "@agentclientprotocol/codex-acp": "1.12.0",
+    "@anthropic-ai/sdk": "^1.17.0",
+    "@google/genai": "^3.7.0",
     "@openai/codex": "0.154.0",
     "@types/node": "^22.10.0",
     "ajv": "8.20.0",
+    "openai": "^7.71.0",
     "typescript": "^5.9.0"
   }
 }

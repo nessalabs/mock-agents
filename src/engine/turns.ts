@@ -14,6 +14,7 @@ export type FailureKind = "usage-limit" | "sign-in-expired" | "auth-required" | 
 
 export interface Failure {
   readonly kind: FailureKind
+  readonly rpc?: { code: number; data?: Json }
   readonly message: string
 }
 
@@ -58,6 +59,8 @@ export interface TurnWire {
 export interface TurnHost {
   readonly queue: QueuePolicy
   steps(text: string): readonly Step[]
+  reserve?(text: string): Promise<readonly Step[]>
+  fixtureTool?(session: MockSession, tool: ToolStep, signal: AbortSignal): Promise<"end_turn" | "cancelled" | void>
   loginFailure(): Failure | undefined
   fullAccess(session: MockSession): boolean
   exit(code: number): void
@@ -172,7 +175,9 @@ export class MockSession {
       case "start": {
         const abort = new AbortController()
         this.aborts.set(effect.turn, abort)
-        setImmediate(() => void this.run(effect.turn, abort.signal))
+        const reserved = this.host.reserve?.(this.texts.get(effect.turn) ?? "")
+        reserved?.catch(() => {}) // run() reports the error on the original prompt.
+        setImmediate(() => void this.run(effect.turn, abort.signal, reserved))
         return
       }
       case "abort":
@@ -242,12 +247,13 @@ export class MockSession {
     this.guard(turn)
   }
 
-  private async run(turn: number, signal: AbortSignal): Promise<void> {
+  private async run(turn: number, signal: AbortSignal, reserved?: Promise<readonly Step[]>): Promise<void> {
     const text = this.texts.get(turn) ?? ""
     try {
       this.guard(turn)
       this.wire.begin(turn, text)
-      const steps = this.host.steps(text)
+      const steps = reserved ? await reserved : this.host.steps(text)
+      this.guard(turn)
       const login = this.host.loginFailure()
       if (login) throw new TurnFailure(login)
       const ended = await this.runSteps(turn, steps, signal, {})
@@ -292,7 +298,11 @@ export class MockSession {
           await this.finished(turn, this.wire.plan(turn, current.entries), signal)
           break
         case "tool":
-          await this.tool(turn, current, signal, saved)
+          if (this.host.fixtureTool) {
+            const stop = await this.host.fixtureTool(this, current, signal)
+            if (stop === "cancelled") throw new TurnCancelled()
+            if (stop) return stop
+          } else await this.tool(turn, current, signal, saved)
           break
         case "permission": {
           const branch = await this.permission(turn, current, signal)
@@ -323,7 +333,7 @@ export class MockSession {
           break
         }
         case "fail":
-          throw new TurnFailure({ kind: "fail", message: current.message ?? "Internal error" })
+          throw new TurnFailure({ kind: "fail", message: current.message ?? "Internal error", ...(current.rpc ? { rpc: current.rpc } : {}) })
         case "usage-limit":
           throw new TurnFailure({ kind: "usage-limit", message: "usage limit" })
         case "auth-required":
@@ -395,33 +405,38 @@ export class MockSession {
   private async command(turn: number, current: Extract<Step, { do: "run" }>, signal: AbortSignal, saved: Record<string, Json>): Promise<void> {
     const id = `call_${randomUUID()}`
     this.wire.commandStarted(turn, id, current.script, current.title ?? current.script)
-    const result = await new Promise<CommandResult>((resolve) => {
-      const child = spawn("/bin/sh", ["-c", current.script], { cwd: this.cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] })
-      let stdout = ""
-      let stderr = ""
-      child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()))
-      child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()))
-      const stop = (): void => {
-        if (child.pid === undefined) return
-        try {
-          process.kill(-child.pid, "SIGKILL")
-        } catch {
-          return
-        }
-      }
-      signal.addEventListener("abort", stop, { once: true })
-      child.on("error", (error) => {
-        signal.removeEventListener("abort", stop)
-        resolve({ code: 127, stdout, stderr: stderr + error.message })
-      })
-      child.on("close", (code) => {
-        signal.removeEventListener("abort", stop)
-        resolve({ code: code ?? 1, stdout, stderr })
-      })
-    })
+    const result = await runCommand(current.script, this.cwd, signal)
     if (signal.aborted) throw new TurnCancelled()
     if (current.save) saved[current.save] = { ...result }
     this.guard(turn)
     await this.finished(turn, this.wire.commandDone(turn, id, current.script, result), signal)
   }
+}
+
+export function runCommand(script: string, cwd: string, signal: AbortSignal): Promise<CommandResult> {
+  signal.throwIfAborted()
+  return new Promise<CommandResult>((resolve) => {
+    const child = spawn("/bin/sh", ["-c", script], { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] })
+    let stdout = ""
+    let stderr = ""
+    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()))
+    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()))
+    const stop = (): void => {
+      if (child.pid === undefined) return
+      try {
+        process.kill(-child.pid, "SIGKILL")
+      } catch {
+        return
+      }
+    }
+    signal.addEventListener("abort", stop, { once: true })
+    child.on("error", (error) => {
+      signal.removeEventListener("abort", stop)
+      resolve({ code: 127, stdout, stderr: stderr + error.message })
+    })
+    child.on("close", (code) => {
+      signal.removeEventListener("abort", stop)
+      resolve({ code: code ?? 1, stdout, stderr })
+    })
+  })
 }
