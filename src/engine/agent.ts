@@ -147,7 +147,7 @@ class AcpWire implements TurnWire {
       sessionUpdate: "tool_call",
       toolCallId: id,
       title: tool.title,
-      kind: tool.kind ?? (tool.call ? (this.profile.mcpToolKind ?? "other") : "other"),
+      kind: this.profile.mcpToolKind ?? tool.kind ?? "other",
       status: "pending",
       ...(tool.locations ? { locations: tool.locations.map((path) => ({ path })) } : {}),
       ...(tool.call ? { rawInput: tool.call.arguments ?? {} } : {}),

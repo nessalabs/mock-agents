@@ -33,5 +33,6 @@ export const claude: Profile = {
   signInExpired: acpFailure("sign-in-expired"),
   usageLimit: acpFailure("usage-limit"),
   permissionShowsOldText: false,
+  mcpToolKind: "other",
   failureText: (kind) => (kind === "usage-limit" || kind === "sign-in-expired" ? FAILURES[kind].text : undefined),
 }

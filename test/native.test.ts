@@ -256,8 +256,12 @@ for (const agent of ["codex", "claude"] as const) {
   })
 
   test(`${agent}: a prompt sent while a turn runs, then a cancel, ends the same way`, { skip: agent === "codex" && "codex-acp leaves the first prompt open; see docs/native-clis.md" }, async () => {
-    const [direct, native] = await bothRoutes(agent, JSON.parse(tour) as Json, [{ text: "wait", queue: "hello", cancelAfter: "Working..." }, { text: "hello" }])
-    assert.deepEqual(native, direct)
+    const [direct, native] = await bothRoutes(agent, JSON.parse(tour) as Json, [{ text: "wait", queue: "plan", cancelAfter: "Working..." }, { text: "hello" }])
+    assert.deepEqual(
+      native.outcomes.map((outcome) => outcome.stop),
+      direct.outcomes.map((outcome) => outcome.stop),
+    )
+    assert.equal(direct.outcomes[0]?.stop, "cancelled, then cancelled")
   })
 
   test(`${agent}: a closed session takes no more prompts on either route`, async () => {
@@ -267,24 +271,24 @@ for (const agent of ["codex", "claude"] as const) {
     assert.match(native.outcomes[1]?.stop ?? "", /^error /)
   })
 
-  test(`${agent}: the comparison notices a different edit or tool kind`, async () => {
-    const edit = (newText: string, kind: string): Json => ({
+  test(`${agent}: the comparison notices a different edit or tool outcome`, async () => {
+    const edit = (newText: string, server: string): Json => ({
       turns: [
         {
           steps: [
             { do: "edit", path: "NOTES.md", newText },
-            { do: "tool", title: "Look", kind, call: { server: "echo", tool: "say", arguments: { word: "hi" } } },
+            { do: "tool", title: "Look", call: { server, tool: "say", arguments: { word: "hi" } } },
             { do: "end" },
           ],
         },
       ],
     })
     const servers = [{ name: "echo", command: process.execPath, args: [fixture("echo-mcp.mjs")], env: [] }]
-    const base = await play(agent, "native", edit("a\n", "read"), [{ text: "go" }], folder("cwd"), servers)
-    const otherText = await play(agent, "native", edit("b\n", "read"), [{ text: "go" }], folder("cwd"), servers)
-    const otherKind = await play(agent, "direct", edit("a\n", "search"), [{ text: "go" }], folder("cwd"), servers)
+    const base = await play(agent, "native", edit("a\n", "echo"), [{ text: "go" }], folder("cwd"), servers)
+    const otherText = await play(agent, "native", edit("b\n", "echo"), [{ text: "go" }], folder("cwd"), servers)
+    const failedTool = await play(agent, "native", edit("a\n", "missing"), [{ text: "go" }], folder("cwd"), servers)
     assert.notDeepEqual(otherText.outcomes, base.outcomes)
-    assert.notDeepEqual(otherKind.outcomes, (await play(agent, "direct", edit("a\n", "read"), [{ text: "go" }], folder("cwd"), servers)).outcomes)
+    assert.notDeepEqual(failedTool.outcomes, base.outcomes)
   })
 
   test(`${agent}: the comparison notices when the two routes play different scenarios`, async () => {
@@ -449,5 +453,41 @@ test("mock-claude and the real Claude Code look the same to claude-agent-acp", {
     assert.equal(real.outcomes[2]?.message, "Echoed.")
   } finally {
     model.close()
+  }
+})
+
+test("mock-claude's interrupt receipt names the queued prompt that will still run", async () => {
+  const env = signedInHome("claude")
+  const child = spawn(process.execPath, [cli("claude"), "--output-format", "stream-json", "--input-format", "stream-json", "--session-id=s1"], {
+    env: { PATH: process.env["PATH"] ?? "", ...env, MOCK_AGENTS_SCENARIO: join(root, "fixtures", "tour.json") },
+    cwd: folder("cwd"),
+    stdio: ["pipe", "pipe", "ignore"],
+  })
+  const frames: JsonObject[] = []
+  const { createInterface } = await import("node:readline")
+  if (!child.stdout || !child.stdin) throw new Error("no pipes")
+  createInterface({ input: child.stdout }).on("line", (line) => frames.push(JSON.parse(line) as JsonObject))
+  const send = (frame: Json): void => void child.stdin?.write(`${JSON.stringify(frame)}\n`)
+  const until = async (seen: () => boolean): Promise<void> => {
+    const deadline = Date.now() + 5000
+    while (!seen()) {
+      if (Date.now() > deadline) throw new Error(`timed out; saw ${JSON.stringify(frames.map((frame) => frame["type"]))}`)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+  }
+  const user = (uuid: string, text: string): Json => ({ type: "user", uuid, session_id: "s1", parent_tool_use_id: null, message: { role: "user", content: [{ type: "text", text }] } })
+  try {
+    send({ type: "control_request", request_id: "init", request: { subtype: "initialize", hooks: {} } })
+    send(user("first", "wait"))
+    send(user("second", "hello"))
+    await until(() => frames.some((frame) => JSON.stringify(frame).includes("Working...")))
+    send({ type: "control_request", request_id: "stop", request: { subtype: "interrupt" } })
+    await until(() => frames.some((frame) => frame["type"] === "command_lifecycle" && frame["command_uuid"] === "second" && frame["state"] === "completed"))
+    const receipt = frames.find((frame) => JSON.stringify(frame).includes('"request_id":"stop"')) as JsonObject
+    assert.deepEqual((receipt["response"] as JsonObject)["response"], { still_queued: ["second"] })
+    const fates = frames.filter((frame) => frame["type"] === "command_lifecycle").map((frame) => `${String(frame["command_uuid"])} ${String(frame["state"])}`)
+    assert.deepEqual(fates, ["first queued", "second queued", "first started", "first cancelled", "second started", "second completed"])
+  } finally {
+    child.kill()
   }
 })

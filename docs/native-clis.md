@@ -69,9 +69,15 @@ mocks:
   the reject option there.
 - Auth status shapes match what each adapter reports.
 - Claude's adapter cancels queued prompts on `session/cancel`, while the
-  Claude CLI keeps them and reports them in `still_queued`; Codex's adapter
-  keeps them. The session reducer now takes a queue policy (`refuse`, `keep`,
-  `cancel-all`), model-checked with two more negative controls.
+  Claude CLI keeps them, reports them in `still_queued` and runs them. The
+  adapter still forwards that run's updates, so a client sees a cancelled
+  prompt's text and tools arrive during its next prompt. The real Claude Code
+  does the same (checked with the live setup); the queued-cancel test compares
+  stop reasons only for that reason. The Codex ACP mock keeps queued prompts;
+  that is not yet checked (see Open below). The session reducer now takes a queue policy (`refuse`, `keep`,
+  `cancel-all`), model-checked with two more negative controls. The interrupt
+  receipt comes from the cancel transition itself, and a queued prompt that
+  never started ends as `discarded` with no result.
 - Claude Code replays a queued prompt when it starts, not when it arrives, and
   reports each prompt's fate with `command_lifecycle` frames; an API message
   stays open across text blocks and closes at a tool call or the turn's end.
@@ -82,7 +88,9 @@ mocks:
   `item/fileChange/requestApproval`.
 
 The tool comparison covers each tool's final status, kind and diffs; a second
-negative control changes an edit's text and a tool's kind.
+negative control changes an edit's text and makes a tool fail. For Claude and
+Codex the adapter decides a tool's kind, so a scenario's `kind` applies only to
+the other agents.
 
 Two waits in the native mocks stand in for work the real CLIs do: 20 ms before
 Claude's PostToolUse hook and 50 ms between a Codex `fileChange` starting and

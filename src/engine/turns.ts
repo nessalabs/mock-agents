@@ -138,12 +138,11 @@ export class MockSession {
     this.dispatch({ kind: "prompt" })
   }
 
-  cancel(): void {
-    this.dispatch({ kind: "cancel" })
-  }
-
-  queued(): readonly number[] {
-    return this.state.queued
+  cancel(): readonly number[] {
+    const waiting = this.state.queued
+    const effects = this.dispatch({ kind: "cancel" })
+    const dropped = new Set(effects.flatMap((effect) => (effect.kind === "settle" ? [effect.turn] : [])))
+    return waiting.filter((turn) => !dropped.has(turn))
   }
 
   current(): number | undefined {
@@ -156,10 +155,11 @@ export class MockSession {
     await this.mcp.stop()
   }
 
-  private dispatch(event: SessionEvent): void {
+  private dispatch(event: SessionEvent): readonly Effect[] {
     const transition = step(this.state, event, this.host.queue)
     this.state = transition.state
     for (const effect of transition.effects) this.apply(effect)
+    return transition.effects
   }
 
   private apply(effect: Effect): void {

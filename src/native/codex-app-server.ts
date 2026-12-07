@@ -98,7 +98,7 @@ interface ThreadState {
   readonly session: MockSession
   readonly wire: CodexWire
   fullAccess: boolean
-  subscribers: number
+  subscribed: boolean
 }
 
 class CodexWire implements TurnWire {
@@ -106,6 +106,7 @@ class CodexWire implements TurnWire {
   private readonly startedAt = new Map<number, number>()
   private readonly items = new Map<number, JsonObject[]>()
   private readonly pendingIds: string[] = []
+  private readonly unfinished = new Map<string, { turn: number; item: JsonObject }>()
 
   constructor(
     private readonly peer: Peer,
@@ -258,11 +259,13 @@ class CodexWire implements TurnWire {
   }
 
   editing(turn: number, id: string, path: string, oldText: string | null, newText: string): Promise<void> {
+    this.unfinished.set(id, { turn, item: this.fileChange(id, [{ path, oldText, newText }], "failed") })
     this.item(turn, "item/started", this.fileChange(id, [{ path, oldText, newText }], "inProgress"))
     return new Promise((resolve) => setTimeout(resolve, PATCH_APPLY_MS))
   }
 
   edited(turn: number, id: string, path: string, oldText: string | null, newText: string): void {
+    this.unfinished.delete(id)
     this.item(turn, "item/completed", this.fileChange(id, [{ path, oldText, newText }], "completed"))
   }
 
@@ -326,6 +329,12 @@ class CodexWire implements TurnWire {
     const started = this.startedAt.get(turn)
     this.startedAt.delete(turn)
     if (settled.kind === "refused") return
+    for (const [id, open] of this.unfinished) {
+      if (open.turn !== turn) continue
+      this.unfinished.delete(id)
+      this.notify("item/completed", { item: open.item, threadId: this.threadId, turnId, completedAtMs: Date.now() })
+      items.push(open.item)
+    }
     const usage = settled.kind === "stopped" ? settled.usage : undefined
     if (usage) {
       const count = {
@@ -455,10 +464,10 @@ export class CodexAppServer {
         exit: (code) => this.options.exit(code),
       }
       const session = new MockSession(id, cwd, serversFrom(object(params["config"])), host, wire)
-      this.threads.set(id, { id, session, wire, fullAccess: false, subscribers: 0 })
+      this.threads.set(id, { id, session, wire, fullAccess: false, subscribed: false })
     }
     const state = this.threads.get(id)
-    if (state) state.subscribers += 1
+    if (state) state.subscribed = true
     const result = object(this.filled(this.recording.result("thread/start"), cwd, id))
     const thread = object(result["thread"])
     const stamp = now()
@@ -501,8 +510,7 @@ export class CodexAppServer {
   private async unsubscribe(params: JsonObject): Promise<Json> {
     const thread = this.threads.get(String(params["threadId"] ?? ""))
     if (!thread) return { status: "notLoaded" }
-    thread.subscribers -= 1
-    if (thread.subscribers > 0) return { status: "unsubscribed" }
+    if (!thread.subscribed) return { status: "notSubscribed" }
     this.threads.delete(thread.id)
     await thread.session.close()
     this.peer.notify("thread/closed", { threadId: thread.id })
