@@ -13,6 +13,119 @@ each agent's own error frames.
 This project is not affiliated with Anthropic, OpenAI, Amazon, the OpenCode
 project or Google. Agent names identify which program a mock stands in for.
 
+## TypeScript fixtures
+
+Each fixture has a private workspace, a FIFO of user turns, and a launch
+descriptor for an ACP client. Queue the steps before or after starting the
+client. One accepted prompt consumes one turn. An unexpected prompt reports
+the prompt text and exhausted queue. Node 22 supports explicit cleanup with
+`try/finally`. TypeScript can also compile the `await using` examples below.
+
+```ts
+import { Agent, AgentError, createAgent, fail, reply } from "@nessalabs/mock-agents"
+
+await using agent = await createAgent(Agent.Kiro)
+agent.next(fail(AgentError.UsageLimit))
+agent.next(reply("Ready again"))
+
+// Launch agent.launch.command with agent.launch.args in agent.launch.cwd.
+// Send both prompts over ACP. Kiro's first error contains actions: ["viewUsage"].
+```
+
+Use `callTool(name, args, { requireApproval: true })` to exercise approval
+through the app. In its ACP permission handler, pass the offered options to
+`approvalOption(options, ApprovalChoice.AllowOnce)` and return the selected
+`optionId`. The fixture also supports repeat grants and denial according to
+the profile. OpenCode uses separate MCP registrations for its default policy
+and explicit ask rule. Codex CLI selects its native interactive approval mode
+for a guarded turn and restores the previous mode when the turn settles.
+
+```ts
+import { Agent, AgentMode, callTool, createAgent, reply } from "@nessalabs/mock-agents"
+
+await using agent = await createAgent(Agent.Claude, { mode: AgentMode.Mock })
+const lookup = agent.tools.hold("lookup")
+agent.next(callTool("lookup", { query: "first" }, { requireApproval: true }))
+agent.next(reply("Recovered"))
+
+// Start the app and send its first prompt. Let the app answer the approval.
+const call = await lookup.called()
+await call.growMemory({ stepMiB: 8, everyMs: 50, upToMiB: 64 }).waitForMiB(24)
+// Have the app stop the turn and wait for its ACP result.
+await call.sendLateResult("stale lookup result")
+// Send the second prompt. Assert its text and chat state in the app's test.
+```
+
+`lookup.called()` returns the next invocation once, with its ACP tool ID
+and arguments. `lookup.calls` retains the history. `call.resolve(text)`
+finishes a live MCP request. `agent.tools.server` is its ACP MCP descriptor.
+The launch helper registers it if the app supplies no fixture server.
+`agent.tools.notifications` records actual MCP notifications. For an agent
+that forwards cancellation, `waitForCancellation(call.toolCallId)` waits for
+that observation independently of ACP settlement.
+
+Memory growth and late updates require mock mode. Growth touches and counts
+fixture-owned buffers in the agent process. Concurrent calls share a 256 MiB
+reservation limit. Completion, cancellation, and shutdown release the
+allocation. A cancelled invocation can send one late update using its original
+IDs, including while another invocation of the same tool is active.
+
+### Running a real CLI
+
+Set `mode: AgentMode.Cli` and install the pinned command shown below. An
+`executable: { command, args }` override selects a particular installation.
+The fixture gives the process a fresh home, a loopback model service, and test
+credentials. Kiro uses its local model catalog and deferred tool discovery.
+Antigravity uses its Gemini API-key configuration.
+
+| Agent | Pinned CLI and adapter |
+| --- | --- |
+| Claude | Claude Code 2.1.257 through claude-agent-acp 0.76.0 |
+| Codex | Codex 0.154.0 through codex-acp 1.12.0 |
+| OpenCode | opencode 1.18.31 |
+| Kiro | kiro-cli 3.8.0 |
+| Antigravity | agy 1.5.25 |
+
+`agent.next(...steps)` scripts the entire prompt, including tool follow-ups
+and internal retries. A terminal quota stays active until ACP settles that
+prompt. Use `hang()` to hold a turn or `crash({ exitCode: 17 })` to lose the
+agent process. CLI fixtures accept one active prompt per fixture. Create
+independent fixtures for concurrent CLI conversations.
+
+Use `agent.model.next(step)` to script each outbound model request separately.
+For example, queue `fail(AgentError.Throttled)` then `reply("Recovered")`
+and send one OpenCode prompt. Inspect `agent.model.calls` for the HTTP requests,
+including background traffic marked with `background: true`. A fixture
+accepts one scripting level. Codex supports the verified usage-limit outcome.
+Queueing the unverified Codex transient-throttle outcome raises a diagnostic.
+
+### HTTP and SDK tests
+
+```ts
+import { mockApi, ModelApi, reply } from "@nessalabs/mock-agents"
+
+await using api = await mockApi()
+const lookup = api.post("/lookup")
+lookup.next({ status: 429, headers: { "Retry-After": "0" } })
+lookup.next({ json: { answer: "found" } })
+// Point the caller at api.url and inspect lookup.calls afterwards.
+
+await using model = await mockApi({ format: ModelApi.OpenAIChatCompletions })
+model.next(reply("hel", "lo"))
+// Pass model.baseURL to the OpenAI SDK. Each argument is one streaming chunk.
+```
+
+Routes accept `status`, `headers`, `json`, `body`, `chunks`, `delayMs`,
+and `disconnect`. Use `api.route(method, path)` for other methods. Model
+fixtures support OpenAI Responses, OpenAI Chat Completions, Anthropic Messages
+and Gemini GenerateContent. Each format supports streaming, tool use, a
+follow-up carrying the tool result, and a provider-specific HTTP error.
+
+Run `npm test` for the default suite, including the pinned Claude and Codex CLIs. To select the CLI comparisons, set
+`FIXTURE_CLI` to a comma-separated list, for example
+`FIXTURE_CLI=claude,codex npm run test:cli`. The full five-agent suite includes
+a persistent Gemini quota case that can take several minutes.
+
 ## Commands
 
 | Command | Stands in for | Sign-in commands | Account folder |
