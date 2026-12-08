@@ -16,6 +16,7 @@ import {
   type TurnHost,
   type TurnWire,
 } from "../engine/turns.js"
+import { claudeCliModel } from "../model/launch.js"
 import { FAILURES, MODEL, initializeResponse, systemInit } from "../profiles/claude-native.js"
 
 const HOOK_AFTER_RESULT_MS = 20
@@ -524,7 +525,7 @@ export function serveClaudeStreamJson(options: AgentOptions, argv: readonly stri
         reply(requestId, { still_queued: session.cancel().flatMap((turn) => wire.uuidOf(turn) ?? []) })
         return
       case "set_model":
-        session.config.set("model", typeof request["model"] === "string" ? request["model"] : "")
+        session.config.set("model", claudeCliModel(typeof request["model"] === "string" && request["model"] !== "" ? request["model"] : undefined))
         reply(requestId, {})
         return
       case "set_permission_mode":

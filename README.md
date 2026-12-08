@@ -210,6 +210,27 @@ fake model. See [docs/native-clis.md](docs/native-clis.md).
 | OpenCode, Kiro | approximate | approximate | `-32000` |
 | Antigravity | approximate (from notes on a 1.5.25 recording) | approximate: config options `model`, `thought_level`, `mode`, tier in `_meta.antigravity.tier` | signed out: `-32000`; limit: `429` (not yet recorded); `auth/status` and `quota/read` answer `-32601` as the real one does |
 
+A Claude `session/new` picks its model the way claude-agent-acp 0.76.0 with
+Claude Code 2.1.257 does (checked against the real binaries). The CLI runs
+`_meta.claudeCode.options.model`, else `ANTHROPIC_MODEL`, else the session's
+`settings.model`, and that model joins the picker when it is not listed, as
+does `ANTHROPIC_CUSTOM_MODEL_OPTION`. The picker shows `ANTHROPIC_MODEL` as
+current when it offers it, else `default`, so the picker and the model a turn
+runs can differ until a client sets the model; setting `default` runs the
+CLI's own default model (native `set_model` the same). A resume or load that
+opens the session runs `ANTHROPIC_MODEL` when the picker offers it; one of a
+session already open in the process keeps it as it is. `permissionMode` in `_meta` is
+ignored, so the mode starts at `default`.
+
+Not mirrored: the real adapter matches `ANTHROPIC_MODEL` loosely (aliases,
+display names) and then switches the running model to the match; the CLI sends
+aliases such as `haiku` as dated ids; a resumed session shows its transcript's
+last model; `set_config_option` refuses values the picker does not offer; a
+fork answers only its `sessionId` and takes its model when the client loads
+it; native stream-json frames report the model the CLI runs. The mock
+matches, runs and stores exact ids, opens a fork as a new session, and its
+native frames always report `claude-opus-5`.
+
 Recordings live in `recordings/`, cleaned of session ids and local paths.
 
 ## Scenarios

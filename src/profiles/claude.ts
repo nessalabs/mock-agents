@@ -10,6 +10,7 @@ import {
   resultOf,
 } from "./profile.js"
 
+import { CLAUDE_MODEL, claudeCliModel, claudeRunsModel, claudeSessionPin, claudeSessionSettings } from "../model/launch.js"
 import { FAILURES, acpFailure, authStatus } from "./claude-native.js"
 
 const frames = recording("claude-agent-acp-0.76.0.handshake.json")
@@ -38,6 +39,17 @@ export const claude: Profile = {
   mcpHandshake: mcpHandshake("claude"),
   mcpCallMeta: (id) => ({ "claudecode/toolUseId": id }),
   accountVariable: "CLAUDE_CONFIG_DIR",
+  modelPick: (params, env) => {
+    const named = claudeRunsModel(claudeSessionPin(params), env, claudeSessionSettings(params))
+    const custom = env["ANTHROPIC_CUSTOM_MODEL_OPTION"]
+    const asked = env["ANTHROPIC_MODEL"]
+    return {
+      added: [named, custom].filter((each): each is string => typeof each === "string" && each !== ""),
+      ...(asked ? { asked } : {}),
+      runs: claudeCliModel(named),
+      fallback: CLAUDE_MODEL,
+    }
+  },
   mcpToolKind: "other",
   failureText: (kind) => (kind === "usage-limit" || kind === "sign-in-expired" ? FAILURES[kind].text : undefined),
 }
