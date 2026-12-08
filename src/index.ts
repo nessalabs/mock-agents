@@ -31,3 +31,20 @@ export * from "./fixture/script.js"
 export { createAgent } from "./fixture/create.js"
 export { mockApi } from "./fixture/model.js"
 export type { ToolCall, MemoryGrowth } from "./fixture/tools.js"
+export {
+  KNOWN_CAPABILITIES,
+  EVAL_CAPABILITIES,
+  isCapability,
+  type Capability,
+  type CapabilityManifest,
+} from "./eval/capabilities.js"
+export {
+  CONTROL_ENV,
+  ControlFile,
+  type ClockWarpLine,
+  type FaultsFile,
+  type FrameLine,
+  type ModelCallLine,
+} from "./eval/control.js"
+export type { AdversarialFaults, CredentialKind, ModelClient, ModelRequest } from "./model/index.js"
+export { MODEL_CAPABILITIES } from "./model/capabilities.js"

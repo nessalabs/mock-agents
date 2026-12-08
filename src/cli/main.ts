@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util"
 import { accountFile, readLogin, removeLogin, writeLogin } from "../accounts/store.js"
 import { serve } from "../engine/agent.js"
+import { CONTROL_ENV } from "../eval/control.js"
 import { serveClaudeStreamJson } from "../native/claude-stream-json.js"
 import { serveCodexAppServer } from "../native/codex-app-server.js"
 import { DEFAULT_SCENARIO, loadScenario } from "../fixtures/scenario.js"
@@ -133,7 +134,7 @@ function usageCommand(profile: Profile, args: string[], io: Io): number {
 function nativeOptions(env: NodeJS.ProcessEnv): { scenario?: ReturnType<typeof loadScenario>; control?: string; assumeSignedIn?: boolean } {
   return {
     ...(env["MOCK_AGENTS_SCENARIO"] ? { scenario: loadScenario(env["MOCK_AGENTS_SCENARIO"]) } : {}),
-    ...(env["MOCK_AGENTS_CONTROL"] ? { control: env["MOCK_AGENTS_CONTROL"] } : {}),
+    ...(env[CONTROL_ENV] ? { control: env[CONTROL_ENV] } : {}),
     ...(env["MOCK_AGENTS_ASSUME_SIGNED_IN"] === "1" ? { assumeSignedIn: true } : {}),
   }
 }

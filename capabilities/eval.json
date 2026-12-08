@@ -1,0 +1,6 @@
+{
+  "capabilities": [
+    "agent.mock",
+    "agent.mock.native"
+  ]
+}
