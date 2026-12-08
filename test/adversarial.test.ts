@@ -364,9 +364,15 @@ test("callAfterCancel under native mock-claude: late messages go out between tur
       await until(() => results().length === 2 && all().includes("late two"), "the next turn and the late messages")
       assert.deepEqual(messagesNest(claude.frames), [])
       const secondResult = claude.frames.indexOf(results()[1] as JsonObject)
-      const lateAt = claude.frames.findIndex((frame) => JSON.stringify(frame).includes("late one"))
-      const nextStarted = claude.frames.findIndex((frame) => JSON.stringify(frame).includes('"n1"'))
-      assert.ok(lateAt < nextStarted || lateAt > secondResult, "late frames fall between turns")
+      const nextStarted = claude.frames.findIndex((frame) => frame["type"] === "command_lifecycle" && frame["command_uuid"] === "second" && frame["state"] === "started")
+      const lateUse = claude.frames.find((frame) => frame["type"] === "assistant" && JSON.stringify(frame).includes("mcp__mock__Late tool")) as JsonObject | undefined
+      const lateUseId = String((((lateUse?.["message"] as JsonObject | undefined)?.["content"] as JsonObject[] | undefined)?.[0] ?? {})["id"] ?? "none")
+      const late = claude.frames
+        .map((frame, at) => ({ at, text: JSON.stringify(frame) }))
+        .filter(({ text }) => text.includes("late one") || text.includes("late two") || text.includes("mcp__mock__Late tool") || text.includes(lateUseId))
+      assert.ok(late.some(({ text }) => text.includes('"tool_result"')), "the late tool's result is sent")
+      for (const { at } of late) assert.ok(at < nextStarted || at > secondResult, `late frame ${at} falls between turns, not inside the next (${nextStarted}..${secondResult})`)
+      assert.ok(late.some(({ at }) => at > secondResult), "some late frames waited for the next turn to end")
       if (!interrupted) assert.equal(results()[1]?.["result"], "n1n2n3n4n5n6")
       const lateStops = claude.frames.filter((frame) => frame["type"] === "stream_event" && (frame["event"] as JsonObject)["type"] === "message_stop").length
       assert.ok(lateStops >= 3, "each late message is stopped")

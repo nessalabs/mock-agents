@@ -425,7 +425,6 @@ class ClaudeWire implements TurnWire {
   }
 
   released(turn: number): void {
-    this.closeMessage(turn, "end_turn")
     this.over.delete(turn)
   }
 
