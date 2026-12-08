@@ -515,7 +515,7 @@ export class MockAgent {
       ...(shown ? { shownModel: shown } : {}),
       ...(pick ? { fallbackModel: pick.fallback } : {}),
     }
-    if (runs && pick) live.runningModel = runs === "default" ? pick.fallback : runs
+    if (pick) live.runningModel = runs === undefined || runs === "default" ? pick.fallback : runs
     this.sessions.set(id, live)
     return live
   }
@@ -638,7 +638,7 @@ export class MockAgent {
     if (id === "mode") session.mode = value
     else session.config.set(id, value)
     const live = this.sessions.get(session.id)
-    if (id === "model" && live?.fallbackModel !== undefined) live.runningModel = value === "default" ? live.fallbackModel : value
+    if (id === "model" && live?.fallbackModel !== undefined) live.runningModel = value === "" || value === "default" ? live.fallbackModel : value
     return { configOptions: this.view(session)["configOptions"] ?? [] }
   }
 

@@ -80,7 +80,7 @@ test("the port hears a turn has ended only for a turn that opened the model and 
   agent.peer.notify("session/cancel", { sessionId: id })
   assert.equal(((await slow) as JsonObject)["stopReason"], "cancelled")
   await assert.rejects(agent.prompt(id, "unscripted"), RpcError)
-  assert.deepEqual(port.log, ["turn:hello:launch", "ended", "turn:slow:launch"])
+  assert.deepEqual(port.log, ["turn:hello:claude-opus-5", "ended", "turn:slow:claude-opus-5"])
 })
 
 test("the turn's model is the session's explicit choice, and the picker's default means Claude Code's own default, as 2.1.257 runs after setModel(default)", async () => {
@@ -101,7 +101,7 @@ test("closing the session closes the port, so no background call outlives it", a
   await agent.prompt(id, "hello")
   await new Promise((resolve) => setImmediate(resolve))
   await agent.peer.request("session/close", { sessionId: id }).result
-  assert.deepEqual(port.log, ["turn:hello:launch", "ended", "close"])
+  assert.deepEqual(port.log, ["turn:hello:claude-opus-5", "ended", "close"])
 })
 
 test("an injected port is not a credential: a signed-out agent still refuses the turn", async () => {

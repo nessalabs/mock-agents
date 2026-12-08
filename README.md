@@ -217,8 +217,9 @@ Claude Code 2.1.257 does (checked against the real binaries). The CLI runs
 does `ANTHROPIC_CUSTOM_MODEL_OPTION`. The picker shows `ANTHROPIC_MODEL` as
 current when it offers it, else `default`, so the picker and the model a turn
 runs can differ until a client sets the model; setting `default` runs the
-CLI's own default model. On a resume or load the session runs
-`ANTHROPIC_MODEL` when the picker offers it. `permissionMode` in `_meta` is
+CLI's own default model (native `set_model` the same). A resume or load that
+opens the session runs `ANTHROPIC_MODEL` when the picker offers it; one of a
+session already open in the process keeps it as it is. `permissionMode` in `_meta` is
 ignored, so the mode starts at `default`.
 
 Not mirrored: the real adapter matches `ANTHROPIC_MODEL` loosely (aliases,

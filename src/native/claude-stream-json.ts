@@ -489,7 +489,7 @@ export function serveClaudeStreamJson(options: AgentOptions, argv: readonly stri
         reply(requestId, { still_queued: session.cancel().flatMap((turn) => wire.uuidOf(turn) ?? []) })
         return
       case "set_model":
-        session.config.set("model", typeof request["model"] === "string" ? request["model"] : "")
+        session.config.set("model", typeof request["model"] === "string" && request["model"] !== "" && request["model"] !== "default" ? request["model"] : MODEL)
         reply(requestId, {})
         return
       case "set_permission_mode":
