@@ -74,6 +74,7 @@ test("the port hears a turn has ended only for a turn that opened the model and 
   const agent = new Agent(scenario, port)
   const id = await agent.session()
   await agent.prompt(id, "hello")
+  await new Promise((resolve) => setImmediate(resolve))
   const slow = agent.prompt(id, "slow")
   await new Promise((resolve) => setTimeout(resolve, 50))
   agent.peer.notify("session/cancel", { sessionId: id })
