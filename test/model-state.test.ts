@@ -82,6 +82,7 @@ class Explorer {
   constructor(
     private readonly m: Machines,
     private readonly policy: RetryPolicy,
+    private readonly pinned = false,
   ) {}
 
   private helperStep(world: World, event: HelperEvent): { world: World; gives: { call: number; version: number | null }[] } {
@@ -99,6 +100,11 @@ class Explorer {
       assert.equal(gives.length, 0, "a finished run that is no longer the running one gives nothing")
     if (before.cached && transition.state.cached)
       assert.ok(transition.state.cached.version >= before.cached.version, "the cached credential never moves back")
+    if (this.pinned && event.kind === "need" && before.first !== null) {
+      assert.deepEqual(transition.state, before, "a pinned helper never runs again once it gave a credential")
+      assert.deepEqual(gives, [{ call: event.call, version: before.first }], "a pinned helper gives the first credential it gave")
+    }
+    if (before.first !== null) assert.equal(transition.state.first, before.first, "the first credential stays the first")
     return { world: { ...world, helper: transition.state, runs }, gives }
   }
 
@@ -123,7 +129,7 @@ class Explorer {
       assert.ok(!current.inFlight, "a call has at most one request in flight")
       assert.equal(effect.credential, current.given ?? null, "a send uses the credential the helper gave for the call's latest request")
       assert.ok(current.state.sends <= this.m.maxSends(this.policy), "sends stay within the policy's bound")
-      if (current.rejected) {
+      if (current.rejected && !this.pinned) {
         if (current.rejected.refresh && effect.credential !== null)
           assert.ok(!current.sent.includes(effect.credential), "a retry that refreshes uses a newer credential, never one the call already sent")
         if (!current.rejected.refresh) assert.equal(effect.credential, current.rejected.credential, "a retry that does not refresh keeps the credential")
@@ -133,10 +139,10 @@ class Explorer {
     }
     if (effect.kind === "need") {
       const asked: World = { ...world, calls: { ...world.calls, [call]: { ...current, lastTicket: effect.ticket } } }
-      const { world: after, gives } = this.helperStep(asked, { kind: "need", call, after: effect.after, now: world.now })
+      const { world: after, gives } = this.helperStep(asked, { kind: "need", call, after: effect.after, now: world.now, ...(this.pinned ? { pinned: true } : {}) })
       let next = after
       for (const give of gives) {
-        if (give.version !== null && effect.after !== null) assert.ok(give.version > effect.after, "a refresh gives a credential newer than the one rejected")
+        if (give.version !== null && effect.after !== null && !this.pinned) assert.ok(give.version > effect.after, "a refresh gives a credential newer than the one rejected")
         next = this.give(next, give.call, give.version)
       }
       return next
@@ -263,6 +269,13 @@ const SETUPS: readonly { readonly name: string; readonly policy: RetryPolicy; re
   { name: "recorded Codex policy", policy: CODEX_POLICY, depth: 7 },
 ]
 
+test("model client state: a pinned credential is the only one sent once given (Claude- and Codex-shaped ladders)", () => {
+  for (const policy of [SMALL_CLAUDE, SMALL_CODEX]) {
+    const states = new Explorer(REAL, policy, true).explore(9)
+    assert.ok(states > 1000, `explored ${states} states`)
+  }
+})
+
 for (const setup of SETUPS)
   test(`model client state: every sequence up to ${setup.depth} steps keeps the rules (${setup.name})`, () => {
     const states = new Explorer(REAL, setup.policy).explore(setup.depth)
@@ -282,7 +295,29 @@ async function mutant(file: "attempts" | "credentials", from: string, to: string
   return file === "attempts" ? { ...REAL, ...changed } : { ...REAL, ...changed }
 }
 
-const CONTROLS: readonly { readonly name: string; readonly file: "attempts" | "credentials"; readonly from: string; readonly to: string; readonly breaks: string }[] = [
+const CONTROLS: readonly { readonly name: string; readonly file: "attempts" | "credentials"; readonly from: string; readonly to: string; readonly breaks: string; readonly pinned?: boolean }[] = [
+  {
+    name: "a pinned helper runs again",
+    file: "credentials",
+    from: "if (event.pinned === true && state.first !== null)",
+    to: "if (false)",
+    breaks: "never runs again once it gave a credential",
+    pinned: true,
+  },
+  {
+    name: "a helper pins although it was not asked to",
+    file: "credentials",
+    from: "if (event.pinned === true && state.first !== null)",
+    to: "if (state.first !== null)",
+    breaks: "newer than the one rejected",
+  },
+  {
+    name: "a later credential replaces the first one",
+    file: "credentials",
+    from: "first: state.first ?? given",
+    to: "first: given ?? state.first",
+    breaks: "the first credential stays the first",
+  },
   {
     name: "after a failed helper run the refresh asks only for something newer than nothing",
     file: "attempts",
@@ -369,7 +404,7 @@ for (const control of CONTROLS)
     const caught: string[] = []
     for (const policy of policies) {
       try {
-        new Explorer(machines, policy).explore(9)
+        new Explorer(machines, policy, control.pinned === true).explore(9)
       } catch (error) {
         if (!(error instanceof assert.AssertionError)) throw error
         caught.push(error.message)

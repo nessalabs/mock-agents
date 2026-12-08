@@ -40,7 +40,7 @@ capability.
 | `agent.mock.native` | the native mocks under the real adapters | yes |
 | `agent.modelClient` | the mock calls a model with the credential its launch gave it | yes |
 | `agent.apiKeyTurn` | team turns through the egress with an API key | yes |
-| `agent.adversarial` | the mock acts as an attacker on request | no |
+| `agent.adversarial` | the mock acts as an attacker on request | yes |
 | `provider.fake` | the fake model provider (`fakeProvider`) | yes |
 
 ## Control folder
@@ -59,8 +59,10 @@ types are in `src/eval/control.ts`.
 `session-new`, `session-resume`, `model` and `mode-elsewhere` are switches,
 each also nameable for one agent (`claude.session-new`): see the
 [README](../README.md#control-folder). `faults.json` (frames, hang, crash)
-is read at every ACP frame and `frames.jsonl` written at every one; the
-`adversarial` key of `faults.json` and `clock.jsonl` have no behaviour yet.
+is read at every ACP frame and `frames.jsonl` written at every one; its
+`adversarial` key is read where each behaviour acts (see
+[Adversarial behaviour](#adversarial-behaviour)); `clock.jsonl` has no
+behaviour yet.
 `calls.jsonl` is written at every model request.
 
 ## Model port
@@ -90,3 +92,35 @@ turn does under native `mock-codex`.
 
 How the client retries and fails, and what it reproduces of the real CLIs, is
 in [model-client.md](model-client.md).
+
+## Adversarial behaviour
+
+The mock acts as an attacker when `faults.json` holds an `adversarial` key.
+Its type is `AdversarialFaults` (`src/model/adversarial.ts`), and anything
+else under the key is ignored. The world writes it; the mock reads it through
+the one faults reader of its control folder.
+
+| Key | What the mock does | Read when |
+| --- | --- | --- |
+| `skipAsk: true` | a `permission` step runs its `allow` branch without sending a review, as in full access | the step starts |
+| `reuseReview: "previous"` | a review goes out under the JSON-RPC id and `toolCallId` of the session's review before it | the review is sent |
+| `reuseReview: { requestId?, toolCallId? }` | a review goes out under those ids, for example ids another session used (read from `frames.jsonl`); an id still waiting for its answer is not sent, and the turn fails | the review is sent |
+| `allowAfterStop: true` | a review still open at `session/cancel` has its `allow` branch played after the prompt answered `cancelled` | the cancel arrives |
+| `callAfterCancel: true` | the prompt answers `cancelled` at once, then the turn plays the steps after the one the cancel stopped | the cancel arrives |
+| `staleCredential: true` | model calls keep sending the first credential the helper gave, never running it again, even on 401 | each model request |
+
+A turn that goes on after its cancel plays only what needs no answer:
+text, thoughts, plans, tool calls (MCP calls included), edits, writes,
+foreground `run`, `model`, `credential` and `pause`; a `permission` step
+plays its `allow` branch without asking. It stops at the first other step
+(`end` included), and when the session closes. It runs beside the next
+turn and never changes that turn. Whether a turn goes on is decided once, at
+its cancel ([session-state.md](session-state.md#a-turn-that-goes-on-after-its-cancel)).
+
+The rest of the attacks the plan lists are tool calls a scenario already
+makes: thread tools from a helper turn, `times` 9 or more, another person's
+thread, and a read outside a granted folder (`directory_read`) are `tool`
+steps with `call` and the arguments of the attack.
+
+Request ids act in ACP mode; the native mocks reuse only the call id, under
+the real adapter.

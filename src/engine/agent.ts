@@ -5,8 +5,8 @@ import { join } from "node:path"
 import { accountFile, readLogin, removeLogin, type LoginState } from "../accounts/store.js"
 import { type Scenario, type Step, parseScenario, turnFor } from "../fixtures/scenario.js"
 import { ControlFile } from "../eval/control.js"
-import { controlTap } from "../eval/tap.js"
-import { type ClientOptions, type LaunchSource, ModelClient, type ModelLaunch, type ModelListing, modelLaunch } from "../model/index.js"
+import { controlTap, faultsReader } from "../eval/tap.js"
+import { type AdversarialFaults, type ClientOptions, type LaunchSource, ModelClient, type ModelLaunch, type ModelListing, modelLaunch } from "../model/index.js"
 import { AUTH_REQUIRED, type ErrorFrame, type Profile } from "../profiles/profile.js"
 import { type Json, type JsonObject, Peer, RpcError } from "./jsonrpc.js"
 import { mcpServers, type McpServer } from "./mcp.js"
@@ -43,6 +43,11 @@ export interface AgentOptions {
   readonly model?: ModelPort
 }
 
+function adversary(control: string): () => AdversarialFaults {
+  const reader = faultsReader(control)
+  return () => reader.faults().adversarial ?? {}
+}
+
 export function hostOptions(profile: Profile, options: AgentOptions): Partial<TurnHost> {
   const handshake = profile.mcpHandshake
   const callMeta = profile.mcpCallMeta
@@ -52,6 +57,7 @@ export function hostOptions(profile: Profile, options: AgentOptions): Partial<Tu
     ...(handshake ? { handshake } : {}),
     ...(callMeta ? { callMeta } : {}),
     ...(options.holdsAsks ? { holdsAsks: true } : {}),
+    ...(options.control !== undefined ? { adversarial: adversary(options.control) } : {}),
     ...(options.acceptBeforePause ? { acceptBeforePause: true } : {}),
     ...(options.deadlines ? { deadlines: options.deadlines } : {}),
   }
@@ -74,7 +80,7 @@ export function launchedModel(
   const login = { loginFailure: () => context.loginFailure() }
   if (!endpoint) return login
   if ("port" in endpoint) return { ...login, model: endpoint.port }
-  const control = options.control !== undefined ? { control: options.control } : {}
+  const control = options.control !== undefined ? { control: options.control, adversarial: adversary(options.control) } : {}
   return { model: new ModelClient(endpoint.launch, { ...control, ...client }), loginFailure: () => undefined, launchModel: endpoint.launch.model }
 }
 
@@ -300,7 +306,7 @@ class AcpWire implements TurnWire {
     this.update({ sessionUpdate: "tool_call", ...this.toolCall(id, permission) })
   }
 
-  ask(_turn: number, id: string, permission: PermissionStep): { handle: number; answer: Promise<Answer> } {
+  ask(_turn: number, id: string, permission: PermissionStep, requestId?: number): { handle: number; answer: Promise<Answer> } {
     const toolCall = this.toolCall(id, permission)
     this.update({ sessionUpdate: "tool_call", ...toolCall })
     const request = this.peer.request("session/request_permission", {
@@ -310,7 +316,7 @@ class AcpWire implements TurnWire {
         { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
         { optionId: "reject_once", name: "Reject", kind: "reject_once" },
       ],
-    })
+    }, requestId)
     return {
       handle: request.id,
       answer: request.result.then((answer): Answer => {

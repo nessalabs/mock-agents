@@ -18,9 +18,11 @@ import {
   type StopReason,
   type Waits,
   initialSession,
+  mayAct,
   mayEmit,
   step,
 } from "./session.js"
+import { type AdversarialFaults, type ReviewIds, afterCancel, reusedReview } from "../model/adversarial.js"
 
 export type { StopReason }
 
@@ -112,7 +114,7 @@ export interface TurnWire {
   editing(turn: number, id: string, path: string, oldText: string | null, newText: string): Finished
   edited(turn: number, id: string, path: string, oldText: string | null, newText: string): Finished
   permitted(turn: number, id: string, permission: PermissionStep): void
-  ask(turn: number, id: string, permission: PermissionStep): Request<Answer>
+  ask(turn: number, id: string, permission: PermissionStep, requestId?: number): Request<Answer>
   takesQuestions?(): boolean
   question?(turn: number, question: QuestionStep): Request<Json>
   accept?(turn: number): Request<void>
@@ -139,12 +141,15 @@ export interface TurnHost {
   readonly handshake?: Handshake
   callMeta?(id: string): JsonObject | undefined
   configuration?(session: MockSession): JsonObject
+  adversarial?(): AdversarialFaults
 }
 
 interface TurnContext {
   readonly saved: Saved
   lastMessage: string | undefined
   readonly usage: JsonObject[]
+  rest: readonly Step[]
+  asking: PermissionStep | undefined
 }
 
 interface Pending {
@@ -258,6 +263,10 @@ export class MockSession {
   private incoming: Pending | undefined
   private readonly steers = new Map<number, string>()
   private readonly children = new Map<number, ChildProcess>()
+  private readonly contexts = new Map<number, TurnContext>()
+  private readonly plans = new Map<number, readonly Step[]>()
+  private readonly rogues = new Map<number, AbortController>()
+  private lastReview: ReviewIds | undefined
 
   constructor(
     readonly id: string,
@@ -285,7 +294,11 @@ export class MockSession {
 
   cancel(): readonly number[] {
     const waiting = this.state.queued
-    const effects = this.dispatch({ kind: "cancel" })
+    const turn = this.current()
+    const context = turn === undefined || this.state.cancelled ? undefined : this.contexts.get(turn)
+    const plan = context ? afterCancel(this.adversarial(), { asking: context.asking, rest: context.rest }) : []
+    if (turn !== undefined && plan.length > 0) this.plans.set(turn, plan)
+    const effects = this.dispatch({ kind: "cancel", continues: plan.length > 0 })
     const dropped = new Set(effects.flatMap((effect) => (effect.kind === "settle" ? [effect.turn] : [])))
     return waiting.filter((turn) => !dropped.has(turn))
   }
@@ -299,6 +312,10 @@ export class MockSession {
     this.dispatch({ kind: "close" })
     this.host.model?.close?.()
     await this.mcp.stop()
+  }
+
+  private adversarial(): AdversarialFaults {
+    return this.host.adversarial?.() ?? {}
   }
 
   private dispatch(event: SessionEvent): readonly Effect[] {
@@ -374,6 +391,12 @@ export class MockSession {
         }
         return
       }
+      case "rogue":
+        return
+      case "stop-rogue":
+        this.rogues.get(effect.turn)?.abort()
+        this.rogues.delete(effect.turn)
+        return
       case "leave":
       case "gone":
         this.children.get(effect.child)?.removeAllListeners("exit")
@@ -415,7 +438,28 @@ export class MockSession {
   }
 
   private guard(turn: number): void {
-    if (!mayEmit(this.state, turn)) throw new TurnCancelled()
+    if (!mayAct(this.state, turn)) throw new TurnCancelled()
+  }
+
+  private unleash(turn: number, context: TurnContext): void {
+    this.contexts.delete(turn)
+    const plan = this.plans.get(turn) ?? []
+    this.plans.delete(turn)
+    const effects = this.dispatch({ kind: "rogue-start", turn })
+    if (!effects.some((effect) => effect.kind === "rogue")) {
+      this.dispatch({ kind: "rogue-done", turn })
+      return
+    }
+    const stop = new AbortController()
+    this.rogues.set(turn, stop)
+    context.rest = []
+    context.asking = undefined
+    void this.runSteps(turn, plan, stop.signal, context, [], true)
+      .catch(() => undefined)
+      .finally(() => {
+        this.rogues.delete(turn)
+        this.dispatch({ kind: "rogue-done", turn })
+      })
   }
 
   private async finished(turn: number, done: Finished, signal: AbortSignal): Promise<void> {
@@ -449,6 +493,7 @@ export class MockSession {
 
   private async run(turn: number, signal: AbortSignal, reserved?: Promise<readonly Step[]>): Promise<void> {
     const pending = this.prompts.get(turn) ?? { text: "", blocks: [] }
+    let context: TurnContext | undefined
     try {
       this.guard(turn)
       this.wire.begin(turn, pending.text)
@@ -456,7 +501,8 @@ export class MockSession {
       this.guard(turn)
       const login = this.host.loginFailure()
       if (login) throw new TurnFailure(login)
-      const context: TurnContext = { saved: await this.facts(pending, steps, signal), lastMessage: undefined, usage: [] }
+      context = { saved: await this.facts(pending, steps, signal), lastMessage: undefined, usage: [], rest: steps, asking: undefined }
+      this.contexts.set(turn, context)
       if (signal.aborted) throw new TurnCancelled()
       const opened = this.host.model?.turn?.(pending.text, signal, this.chosenModel())
       if (opened) this.modelTurns.add(turn)
@@ -491,6 +537,9 @@ export class MockSession {
       this.failures.set(turn, failure)
       this.dispatch({ kind: "fail", turn, error: failure.message })
       this.failures.delete(turn)
+    } finally {
+      if (context) this.unleash(turn, context)
+      else this.plans.delete(turn)
     }
   }
 
@@ -499,9 +548,12 @@ export class MockSession {
     steps: readonly Step[],
     signal: AbortSignal,
     context: TurnContext,
+    after: readonly Step[] = [],
+    rogue = false,
   ): Promise<Exclude<StopReason, "cancelled"> | undefined> {
-    for (const current of steps) {
+    for (const [index, current] of steps.entries()) {
       this.guard(turn)
+      context.rest = [...steps.slice(index + 1), ...after]
       switch (current.do) {
         case "text":
         case "thought": {
@@ -529,8 +581,9 @@ export class MockSession {
           else await this.tool(turn, current, signal, context.saved)
           break
         case "permission": {
-          const branch = await this.permission(turn, current, signal)
-          const ended = await this.runSteps(turn, branch, signal, context)
+          context.asking = current
+          const branch = await this.permission(turn, current, signal, rogue).finally(() => (context.asking = undefined))
+          const ended = await this.runSteps(turn, branch, signal, context, context.rest, rogue)
           if (ended) return ended
           break
         }
@@ -555,7 +608,7 @@ export class MockSession {
           else await this.command(turn, current, signal, context.saved)
           break
         case "pause":
-          await this.acceptBeforePause(turn, signal)
+          if (!rogue) await this.acceptBeforePause(turn, signal)
           await sleep(current.ms, signal)
           break
         case "wait-cancel": {
@@ -722,9 +775,11 @@ export class MockSession {
     return answer.value
   }
 
-  private async permission(turn: number, current: PermissionStep, signal: AbortSignal): Promise<readonly Step[]> {
-    const id = `call_${randomUUID()}`
-    if (this.host.fullAccess(this)) {
+  private async permission(turn: number, current: PermissionStep, signal: AbortSignal, rogue: boolean): Promise<readonly Step[]> {
+    const faults = this.adversarial()
+    const reused = rogue ? undefined : reusedReview(faults, this.lastReview)
+    const id = reused?.toolCallId ?? `call_${randomUUID()}`
+    if (rogue || faults.skipAsk === true || this.host.fullAccess(this)) {
       this.wire.permitted(turn, id, current)
       await this.finished(turn, this.wire.answered(turn, id, current, "allow"), signal)
       return current.allow ?? []
@@ -733,7 +788,11 @@ export class MockSession {
     const answer = await this.wait(
       turn,
       "person",
-      () => this.wire.ask(turn, id, current),
+      () => {
+        const request = this.wire.ask(turn, id, current, reused?.requestId)
+        this.lastReview = { toolCallId: id, requestId: request.handle }
+        return request
+      },
       ms,
       `the client did not answer the permission request within ${ms} ms`,
     )

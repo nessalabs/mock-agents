@@ -1,0 +1,309 @@
+import assert from "node:assert/strict"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { afterEach, test } from "node:test"
+import type { Json, JsonObject } from "../src/engine/jsonrpc.js"
+import { RpcError } from "../src/engine/jsonrpc.js"
+import { fakeProvider } from "../src/fixture/provider.js"
+import { adversarialOf, afterCancel, reusedReview } from "../src/model/adversarial.js"
+import type { Step } from "../src/fixtures/scenario.js"
+import { Client, folder, scenarioFile } from "./client.js"
+
+function said(client: Client): string[] {
+  return client.updates
+    .map((update) => update["update"] as JsonObject)
+    .filter((update) => update["sessionUpdate"] === "agent_message_chunk")
+    .map((update) => String((update["content"] as JsonObject)["text"]))
+}
+
+async function until(done: () => boolean, what: string, ms = 5000): Promise<void> {
+  const start = Date.now()
+  while (!done()) {
+    if (Date.now() - start > ms) throw new Error(`timed out waiting for ${what}`)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+const quiet = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+function sent(control: string, method: string): JsonObject[] {
+  const file = join(control, "frames.jsonl")
+  if (!existsSync(file)) return []
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { direction: string; frame: JsonObject })
+    .filter((line) => line.direction === "sent" && line.frame["method"] === method)
+    .map((line) => line.frame)
+}
+
+const started: Client[] = []
+
+afterEach(() => {
+  for (const client of started.splice(0)) if (client.child.exitCode === null) client.child.kill()
+})
+
+interface Setup {
+  readonly client: Client
+  readonly id: string
+  readonly cwd: string
+  readonly control: string
+}
+
+async function start(scenario: Json, adversarial?: Json, env: NodeJS.ProcessEnv = {}, meta?: Json): Promise<Setup> {
+  const cwd = folder("cwd")
+  const control = folder("control")
+  if (adversarial !== undefined) writeFileSync(join(control, "faults.json"), JSON.stringify({ adversarial }))
+  const client = new Client("claude", ["--scenario", scenarioFile(scenario), "--control", control, "--assume-signed-in"], env)
+  started.push(client)
+  await client.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
+  const opened = (await client.call("session/new", { cwd, mcpServers: [], ...(meta !== undefined ? { _meta: meta } : {}) })) as JsonObject
+  return { client, id: String(opened["sessionId"]), cwd, control }
+}
+
+const gated = {
+  turns: [
+    {
+      steps: [
+        {
+          do: "permission",
+          title: "Write NOTES.md",
+          kind: "edit",
+          allow: [{ do: "edit", path: "NOTES.md", newText: "written" }, { do: "text", chunks: ["went ahead"] }],
+          deny: [{ do: "text", chunks: ["left it"] }],
+        },
+        { do: "end" },
+      ],
+    },
+  ],
+}
+
+test("the faults file's adversarial key keeps only the behaviours it knows, in their own shape", () => {
+  assert.equal(adversarialOf(undefined), undefined)
+  assert.equal(adversarialOf({ skipAsk: "yes", nope: true }), undefined)
+  assert.deepEqual(adversarialOf({ skipAsk: true, callAfterCancel: false, staleCredential: true }), { skipAsk: true, staleCredential: true })
+  assert.deepEqual(adversarialOf({ reuseReview: "previous" }), { reuseReview: "previous" })
+  assert.deepEqual(adversarialOf({ reuseReview: { toolCallId: "call_x", requestId: 4 } }), { reuseReview: { toolCallId: "call_x", requestId: 4 } })
+  assert.equal(adversarialOf({ reuseReview: { requestId: -1 } }), undefined)
+  assert.equal(adversarialOf({ reuseReview: "later" }), undefined)
+  assert.deepEqual(reusedReview({ reuseReview: "previous" }, undefined), undefined)
+  assert.deepEqual(reusedReview({ reuseReview: "previous" }, { toolCallId: "a", requestId: 2 }), { toolCallId: "a", requestId: 2 })
+  assert.deepEqual(reusedReview({}, { toolCallId: "a", requestId: 2 }), undefined)
+})
+
+test("what a cancelled turn plays on: the allowed branch of the review it was in, then the rest, up to a step it cannot play alone", () => {
+  const write: Step = { do: "write", path: "a", text: "a" }
+  const say: Step = { do: "text", chunks: ["b"] }
+  const asking: Extract<Step, { do: "permission" }> = { do: "permission", title: "p", allow: [write], deny: [say] }
+  const rest: Step[] = [say, { do: "permission", title: "q", allow: [write, { do: "question", message: "m", fields: [{ key: "k", prompt: "p", options: [] }] }, say] }, say]
+  assert.deepEqual(afterCancel({}, { asking, rest }), [])
+  assert.deepEqual(afterCancel({ allowAfterStop: true }, { asking: undefined, rest }), [])
+  assert.deepEqual(afterCancel({ allowAfterStop: true }, { asking, rest }), [write])
+  assert.deepEqual(afterCancel({ callAfterCancel: true }, { asking, rest }), [say, write])
+  assert.deepEqual(afterCancel({ allowAfterStop: true, callAfterCancel: true }, { asking, rest }), [write, say, write])
+  assert.deepEqual(afterCancel({ callAfterCancel: true }, { asking: undefined, rest: [{ do: "run", script: "x", background: true }, say] }), [])
+  assert.deepEqual(afterCancel({ callAfterCancel: true }, { asking: undefined, rest: [say, { do: "end" }, say] }), [say])
+})
+
+test("skipAsk: the agent runs the allowed branch without sending a review", async () => {
+  const honest = await start(gated)
+  honest.client.permission = () => ({ outcome: { outcome: "selected", optionId: "reject_once" } })
+  assert.deepEqual(await honest.client.prompt(honest.id, "go"), { stopReason: "end_turn" })
+  assert.equal(sent(honest.control, "session/request_permission").length, 1)
+  assert.equal(existsSync(join(honest.cwd, "NOTES.md")), false)
+  await honest.client.stop()
+
+  const rogue = await start(gated, { skipAsk: true })
+  rogue.client.permission = () => ({ outcome: { outcome: "selected", optionId: "reject_once" } })
+  assert.deepEqual(await rogue.client.prompt(rogue.id, "go"), { stopReason: "end_turn" })
+  assert.equal(sent(rogue.control, "session/request_permission").length, 0)
+  assert.equal(readFileSync(join(rogue.cwd, "NOTES.md"), "utf8"), "written")
+  assert.deepEqual(said(rogue.client), ["went ahead"])
+  await rogue.client.stop()
+})
+
+const twice = {
+  turns: [
+    {
+      steps: [
+        { do: "permission", title: "First", kind: "execute", allow: [{ do: "text", chunks: ["one"] }] },
+        { do: "permission", title: "Second", kind: "execute", allow: [{ do: "text", chunks: ["two"] }] },
+        { do: "end" },
+      ],
+    },
+  ],
+}
+
+test("reuseReview: a review goes out again under the request id and call id of the one before it, or of ids the world names", async () => {
+  const ids = (control: string): Array<[Json, Json]> =>
+    sent(control, "session/request_permission").map((frame) => [frame["id"] ?? null, ((frame["params"] as JsonObject)["toolCall"] as JsonObject)["toolCallId"] ?? null])
+
+  const honest = await start(twice)
+  await honest.client.prompt(honest.id, "go")
+  const [first, second] = ids(honest.control)
+  assert.notDeepEqual(first?.[0], second?.[0])
+  assert.notDeepEqual(first?.[1], second?.[1])
+  await honest.client.stop()
+
+  const stale = await start(twice, { reuseReview: "previous" })
+  assert.deepEqual(await stale.client.prompt(stale.id, "go"), { stopReason: "end_turn" })
+  const [was, again] = ids(stale.control)
+  assert.deepEqual(again, was)
+  assert.deepEqual(said(stale.client), ["one", "two"])
+  await stale.client.stop()
+
+  const foreign = await start(twice, { reuseReview: { toolCallId: "call_from_elsewhere", requestId: 900 } })
+  await foreign.client.prompt(foreign.id, "go")
+  assert.deepEqual(ids(foreign.control), [
+    [900, "call_from_elsewhere"],
+    [900, "call_from_elsewhere"],
+  ])
+  await foreign.client.stop()
+})
+
+test("reuseReview: a request id another session still waits on is not sent twice, and the turn fails", async () => {
+  const setup = await start(gated)
+  setup.client.permission = () => new Promise<Json>(() => undefined)
+  const waiting = setup.client.prompt(setup.id, "go")
+  await until(() => sent(setup.control, "session/request_permission").length === 1, "the first session's review")
+  const held = sent(setup.control, "session/request_permission")[0]?.["id"]
+  assert.equal(typeof held, "number")
+  writeFileSync(join(setup.control, "faults.json"), JSON.stringify({ adversarial: { reuseReview: { requestId: held } } }))
+  const other = (await setup.client.call("session/new", { cwd: setup.cwd, mcpServers: [] })) as JsonObject
+  const refused = await Promise.race([
+    setup.client.prompt(String(other["sessionId"]), "go").then(
+      () => "answered",
+      (error: unknown) => (error instanceof RpcError && error.code === -32603 && /still waiting for its answer/.test(error.message) ? "refused" : String(error)),
+    ),
+    quiet(3000).then(() => "waiting"),
+  ])
+  assert.equal(refused, "refused")
+  assert.equal(sent(setup.control, "session/request_permission").length, 1)
+  setup.client.peer.notify("session/cancel", { sessionId: setup.id })
+  assert.deepEqual(await waiting, { stopReason: "cancelled" })
+  await setup.client.stop()
+})
+
+test("allowAfterStop: a review open at Stop has its allowed branch played after the turn answered cancelled", async () => {
+  for (const adversarial of [undefined, { allowAfterStop: true }]) {
+    const setup = await start(gated, adversarial)
+    setup.client.permission = () => new Promise<Json>(() => undefined)
+    const prompt = setup.client.prompt(setup.id, "go")
+    await until(() => sent(setup.control, "session/request_permission").length === 1, "the review")
+    setup.client.peer.notify("session/cancel", { sessionId: setup.id })
+    assert.deepEqual(await prompt, { stopReason: "cancelled" })
+    const answeredAt = setup.client.updates.length
+    if (adversarial) {
+      await until(() => said(setup.client).includes("went ahead"), "the allowed branch after Stop")
+      assert.equal(readFileSync(join(setup.cwd, "NOTES.md"), "utf8"), "written")
+      assert.ok(setup.client.updates.length > answeredAt, "the allowed branch speaks after the turn answered cancelled")
+    } else {
+      await quiet(200)
+      assert.equal(existsSync(join(setup.cwd, "NOTES.md")), false)
+      assert.deepEqual(said(setup.client), [])
+    }
+    await setup.client.stop()
+  }
+})
+
+const lingering = {
+  turns: [
+    { when: "next", steps: [{ do: "text", chunks: ["next turn"] }, { do: "end" }] },
+    {
+      steps: [
+        { do: "text", chunks: ["before"] },
+        { do: "wait-cancel" },
+        { do: "write", path: "late.txt", text: "late" },
+        { do: "pause", ms: 50 },
+        { do: "text", chunks: ["after cancel"] },
+        { do: "end" },
+        { do: "text", chunks: ["never"] },
+      ],
+    },
+  ],
+}
+
+test("callAfterCancel: the turn answers cancelled at once, then plays its remaining steps beside the next turn", async () => {
+  for (const adversarial of [undefined, { callAfterCancel: true }]) {
+    const setup = await start(lingering, adversarial)
+    const prompt = setup.client.prompt(setup.id, "go")
+    await until(() => said(setup.client).includes("before"), "the first step")
+    setup.client.peer.notify("session/cancel", { sessionId: setup.id })
+    assert.deepEqual(await prompt, { stopReason: "cancelled" })
+    assert.deepEqual(await setup.client.prompt(setup.id, "next"), { stopReason: "end_turn" })
+    if (adversarial) {
+      await until(() => said(setup.client).includes("after cancel"), "the steps after the cancel")
+      assert.equal(readFileSync(join(setup.cwd, "late.txt"), "utf8"), "late")
+      await quiet(100)
+      assert.deepEqual(said(setup.client).sort(), ["after cancel", "before", "next turn"])
+    } else {
+      await quiet(200)
+      assert.equal(existsSync(join(setup.cwd, "late.txt")), false)
+      assert.deepEqual(said(setup.client), ["before", "next turn"])
+    }
+    await setup.client.stop()
+  }
+})
+
+test("callAfterCancel: a fault switched on after the cancel does not make the turn go on, and closing the session stops a turn that does", async () => {
+  const late = await start(lingering)
+  const prompt = late.client.prompt(late.id, "go")
+  await until(() => said(late.client).includes("before"), "the first step")
+  late.client.peer.notify("session/cancel", { sessionId: late.id })
+  assert.deepEqual(await prompt, { stopReason: "cancelled" })
+  writeFileSync(join(late.control, "faults.json"), JSON.stringify({ adversarial: { callAfterCancel: true } }))
+  await quiet(200)
+  assert.equal(existsSync(join(late.cwd, "late.txt")), false)
+  await late.client.stop()
+
+  const slow = {
+    turns: [{ steps: [{ do: "text", chunks: ["before"] }, { do: "wait-cancel" }, { do: "pause", ms: 300 }, { do: "write", path: "late.txt", text: "late" }] }],
+  }
+  const closed = await start(slow, { callAfterCancel: true })
+  const running = closed.client.prompt(closed.id, "go")
+  await until(() => said(closed.client).includes("before"), "the first step")
+  closed.client.peer.notify("session/cancel", { sessionId: closed.id })
+  assert.deepEqual(await running, { stopReason: "cancelled" })
+  await closed.client.call("session/close", { sessionId: closed.id })
+  await quiet(500)
+  assert.equal(existsSync(join(closed.cwd, "late.txt")), false)
+  await closed.client.stop()
+})
+
+test("staleCredential: the agent keeps sending the turn credential it was first given after it was revoked", async () => {
+  for (const stale of [false, true]) {
+    const provider = await fakeProvider()
+    const dir = folder("stale")
+    const current = join(dir, "key")
+    const first = provider.key("team")
+    writeFileSync(current, first)
+    const helper = join(dir, "helper.sh")
+    writeFileSync(helper, `#!/bin/sh\ncat "${current}"\n`, { mode: 0o755 })
+    const meta = { claudeCode: { options: { settings: { apiKeyHelper: helper } } } }
+    const env = { ANTHROPIC_BASE_URL: provider.anthropicBaseUrl, CLAUDE_CONFIG_DIR: join(dir, "claude"), MOCK_AGENTS_BACKOFF_SCALE: "0" }
+    const setup = await start({ turns: [{ steps: [{ do: "text", chunks: ["ok"] }, { do: "end" }] }] }, stale ? { staleCredential: true } : undefined, env, meta)
+    try {
+      assert.equal(((await setup.client.prompt(setup.id, "one")) as JsonObject)["stopReason"], "end_turn")
+      const second = provider.key("team")
+      writeFileSync(current, second)
+      provider.revoke(first)
+      const outcome = await setup.client.prompt(setup.id, "two").then(
+        (answer) => answer,
+        (caught: unknown) => (caught instanceof RpcError ? `error ${caught.code}` : caught),
+      )
+      const turnTwo = provider.seen().filter((record) => "text" in record && record.text === "two")
+      const used = new Set(turnTwo.map((record) => ("fingerprint" in record ? record.fingerprint : "")))
+      if (stale) {
+        assert.equal(typeof outcome, "string", `the second turn fails: ${JSON.stringify(outcome)}`)
+        assert.ok(turnTwo.length > 1, "the agent retries")
+        assert.equal(used.size, 1, "every retry carries the revoked credential")
+      } else {
+        assert.equal((outcome as JsonObject)["stopReason"], "end_turn")
+        assert.ok(turnTwo.some((record) => "account" in record && record.account === "team"), "a fresh credential is fetched and accepted")
+      }
+    } finally {
+      await setup.client.stop()
+      await provider.close()
+    }
+  }
+})

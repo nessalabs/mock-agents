@@ -99,6 +99,33 @@ check can see whether the host stops the whole group.
 - A closed session queues nothing, and an idle one carries no cancel mark and
   no queue.
 
+## A turn that goes on after its cancel
+
+With `allowAfterStop` or `callAfterCancel` in `faults.json`'s `adversarial`
+key, a cancelled turn plays on as an attacker would
+([eval-seam.md](eval-seam.md#adversarial-behaviour)). The reducer owns
+whether it may, in two lists, `granted` and `rogue`:
+
+| State | Event | Next | Effects |
+| --- | --- | --- | --- |
+| Running, Asking, AwaitingCancel, not cancelled | cancel, continues | as for any cancel, the turn granted | as for any cancel |
+| any | rogue-start(turn), turn granted, not current or queued | turn moves from granted to rogue | rogue(turn) |
+| any | rogue-start(turn) otherwise | same | none |
+| any | rogue-done(turn) | turn leaves granted and rogue | none |
+| any | close | as before, granted and rogue empty | stop-rogue(turn) for each rogue turn, first |
+
+- The agent decides `continues` once, when the cancel arrives, from the
+  faults it reads then and where the turn stands (the open review, the steps
+  left). A later change of the faults does not grant it.
+- A cancel that lets the turn go on answers exactly like any other cancel:
+  same effects, same state apart from `granted`.
+- The turn's own runner starts it, as its last act (`rogue-start`); so its
+  honest steps are over before it goes on, and it is settled by then.
+- `mayAct` is `mayEmit`, or the turn is in `rogue` and the session is open.
+  Only a turn going on after its cancel acts without being current; it
+  starts no child, opens no ask, and changes no other turn.
+- A close stops every turn going on, and grants nothing after.
+
 ## Steering
 
 `_session/steering` sends a message into the running turn. The reducer
@@ -139,8 +166,9 @@ long, over three prompts, two asks (on the person or the client, answered or
 expired) and two children (owned or outliving), with and without queueing
 (over a thousand distinct states each), and again with two steers under each
 agent's steering policy, and checks the rules above after every step.
-Nineteen negative controls each remove one defence from the compiled reducer
-and must make that exploration fail:
+It also checks the rules of a turn that goes on after its cancel. Twenty-six
+negative controls each remove one defence from the compiled reducer and must
+make that exploration fail:
 
 | Control | Rule it breaks |
 | --- | --- |
@@ -164,6 +192,12 @@ and must make that exploration fail:
 | an expired ask is not withdrawn | an expired ask is withdrawn |
 | a wait on the client holds steers | only an open wait on the person holds steers |
 | an exit of a held child does not let it go | the exit of a held child lets it go |
+| a cancel lets the turn go on although it did not say so | a turn goes on only when its cancel said so |
+| a turn goes on after its cancel while it is still current | a turn goes on only once it has settled |
+| a turn goes on after its cancel without a grant | a turn goes on only when its cancel said so |
+| a close leaves a turn going on after its cancel | a close stops every turn going on |
+| a close keeps the turns going on after their cancel | a closed session lets no turn go on |
+| a later cancel grants a turn already cancelled | a turn is granted only by the cancel that marks it |
 
 `test/steering.test.ts` drives both mocks over the wire: a steer joins a
 running turn, an idle steer (promptRequired, or a detached Codex turn), a

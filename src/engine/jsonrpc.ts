@@ -63,8 +63,10 @@ export class Peer {
     this.write({ jsonrpc: "2.0", method, params })
   }
 
-  request(method: string, params: JsonObject): { id: number; result: Promise<Json> } {
-    const id = this.nextId++
+  request(method: string, params: JsonObject, reuse?: number): { id: number; result: Promise<Json> } {
+    if (reuse !== undefined && this.pending.has(reuse)) throw new Error(`request id ${reuse} is still waiting for its answer`)
+    while (reuse === undefined && this.pending.has(this.nextId)) this.nextId += 1
+    const id = reuse ?? this.nextId++
     const result = new Promise<Json>((resolve, reject) => {
       if (this.closed) {
         reject(new RpcError(-32099, "connection closed"))

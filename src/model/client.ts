@@ -5,6 +5,7 @@ import { join } from "node:path"
 import type { Json, JsonObject } from "../engine/jsonrpc.js"
 import { type CallEffect, type CallOutcome, type CallState, type RetryPolicy, startCall, stepCall } from "./attempts.js"
 import { type HelperEffect, type HelperState, initialHelper, stepHelper } from "./credentials.js"
+import type { AdversarialFaults } from "./adversarial.js"
 import type { HelperSpec, ModelLaunch } from "./launch.js"
 import { type FinalFrame, POLICIES, cutFrame, finalFrame } from "./policy.js"
 import {
@@ -51,6 +52,7 @@ export interface ClientOptions {
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
   readonly runHelper?: (helper: HelperSpec, env: NodeJS.ProcessEnv) => Promise<string>
   readonly fetch?: typeof fetch
+  readonly adversarial?: () => AdversarialFaults
 }
 
 export const BACKOFF_SCALE_ENV = "MOCK_AGENTS_BACKOFF_SCALE"
@@ -114,13 +116,14 @@ class HelperCache {
     private readonly launch: ModelLaunch,
     private readonly run: (helper: HelperSpec, env: NodeJS.ProcessEnv) => Promise<string>,
     private readonly now: () => number,
+    private readonly pinned: () => boolean,
   ) {}
 
   need(after: number | null): Promise<{ version: number | null; value: string | null }> {
     const call = this.nextCall++
     return new Promise((resolve) => {
       this.waiting.set(call, (version) => resolve({ version, value: version === null ? null : (this.values.get(version) ?? null) }))
-      const transition = stepHelper(this.launch.helper.ttlMs, this.state, { kind: "need", call, after, now: this.now() })
+      const transition = stepHelper(this.launch.helper.ttlMs, this.state, { kind: "need", call, after, now: this.now(), pinned: this.pinned() })
       this.state = transition.state
       this.apply(transition.effects)
     })
@@ -198,7 +201,7 @@ export class ModelClient implements ModelPort {
     const key: Purpose = this.agent === "claude" || purpose === "step" || purpose === "fallback" ? "turn" : purpose
     let cache = this.channels.get(key)
     if (!cache) {
-      cache = new HelperCache(this.launch, this.runHelper, this.now)
+      cache = new HelperCache(this.launch, this.runHelper, this.now, () => this.options.adversarial?.().staleCredential === true)
       this.channels.set(key, cache)
     }
     return cache

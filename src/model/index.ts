@@ -9,6 +9,7 @@ export interface ModelRequest {
   readonly body: import("../engine/jsonrpc.js").Json
 }
 
-export type AdversarialFaults = { readonly [behaviour: string]: boolean }
+export type { AdversarialFaults, AdversarialBehaviour, ReviewIds, Interrupted } from "./adversarial.js"
+export { ADVERSARIAL_BEHAVIOURS, adversarialOf, afterCancel, reusedReview } from "./adversarial.js"
 
 export type { Purpose as CallPurpose } from "./wire.js"

@@ -301,7 +301,11 @@ With `--control <dir>`:
 - `faults.json`: `{"frames":{"delayMs":[low,high]},"hang":true,"crash":true}`.
   Frames are delayed by a random time in the range, in order
   (`MOCK_AGENTS_SEED` fixes the draws); `hang` stops reading and sending;
-  `crash` exits with code 1 at the next frame. Read at every frame.
+  `crash` exits with code 1 at the next frame. Read at every frame. An
+  `adversarial` key makes the mock act as an attacker: skip a review, reuse
+  a review's ids, play an allowed branch or the rest of a turn after Stop,
+  keep a revoked turn credential (see
+  [docs/eval-seam.md](docs/eval-seam.md#adversarial-behaviour)).
 - `frames.jsonl`: every ACP frame the mock received or sent, in wire order,
   `{"seq","direction","frame"}`.
 - `next-turn.json`: one turn (`{ "steps": [...] }`) the next prompt plays
