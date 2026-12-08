@@ -1,18 +1,24 @@
+import type { Readable, Writable } from "node:stream"
 import { randomUUID } from "node:crypto"
 import { existsSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { accountFile, readLogin, removeLogin, type LoginState } from "../accounts/store.js"
 import { type Scenario, type Step, parseScenario, turnFor } from "../fixtures/scenario.js"
 import { ControlFile } from "../eval/control.js"
+import { controlTap } from "../eval/tap.js"
 import { AUTH_REQUIRED, type ErrorFrame, type Profile } from "../profiles/profile.js"
 import { type Json, type JsonObject, Peer, RpcError } from "./jsonrpc.js"
 import { mcpServers, type McpServer } from "./mcp.js"
 import {
   type Answer,
   type CommandResult,
+  type Deadlines,
   type Failure,
   MockSession,
+  type ModelPort,
   type PermissionStep,
+  type QuestionStep,
+  type Request,
   type Settled,
   type ToolStep,
   type TurnHost,
@@ -30,6 +36,46 @@ export interface AgentOptions {
   readonly accountMethod?: "subscription" | "api-key"
   readonly env: NodeJS.ProcessEnv
   readonly exit: (code: number) => void
+  readonly holdsAsks?: boolean
+  readonly acceptBeforePause?: boolean
+  readonly deadlines?: Deadlines
+  readonly model?: ModelPort
+}
+
+export function hostOptions(profile: Profile, options: AgentOptions): Partial<TurnHost> {
+  const handshake = profile.mcpHandshake
+  const callMeta = profile.mcpCallMeta
+  return {
+    env: options.env,
+    ...(profile.accountVariable ? { accountVariable: profile.accountVariable } : {}),
+    ...(handshake ? { handshake } : {}),
+    ...(callMeta ? { callMeta } : {}),
+    ...(options.holdsAsks ? { holdsAsks: true } : {}),
+    ...(options.acceptBeforePause ? { acceptBeforePause: true } : {}),
+    ...(options.deadlines ? { deadlines: options.deadlines } : {}),
+    ...(options.model ? { model: options.model } : {}),
+  }
+}
+
+export function questionParams(step: QuestionStep, sessionId: string): JsonObject {
+  return {
+    sessionId,
+    mode: "form",
+    message: step.message,
+    requestedSchema: {
+      type: "object",
+      properties: Object.fromEntries(
+        step.fields.map((field) => [
+          field.key,
+          {
+            type: "string",
+            description: field.prompt,
+            oneOf: field.options.map((option) => ({ const: option.value, title: option.label })),
+          },
+        ]),
+      ),
+    },
+  }
 }
 
 export function textOf(prompt: Json): string {
@@ -69,7 +115,9 @@ export class AgentContext {
   }
 
   switched(name: ControlFile): boolean {
-    return this.options.control !== undefined && existsSync(join(this.options.control, name))
+    const control = this.options.control
+    if (control === undefined) return false
+    return existsSync(join(control, name)) || existsSync(join(control, `${this.profile.agent}.${name}`))
   }
 
   loginFailure(): Failure | undefined {
@@ -81,8 +129,8 @@ export class AgentContext {
     return undefined
   }
 
-  steps(text: string): readonly Step[] {
-    const chosen = turnFor(this.nextTurnOverride() ?? this.options.scenario, text)
+  steps(text: string, blocks: Json = []): readonly Step[] {
+    const chosen = turnFor(this.nextTurnOverride() ?? this.options.scenario, text, blocks)
     if (!chosen) throw new TurnFailure({ kind: "fail", message: "No scenario turn answers this prompt" })
     return chosen.steps
   }
@@ -115,6 +163,7 @@ class AcpWire implements TurnWire {
     private readonly profile: Profile,
     private readonly sessionId: string,
     private readonly cwd: string,
+    private readonly asks: () => boolean,
   ) {}
 
   private update(update: JsonObject): void {
@@ -239,6 +288,26 @@ class AcpWire implements TurnWire {
     }
   }
 
+  takesQuestions(): boolean {
+    return this.asks()
+  }
+
+  question(_turn: number, step: QuestionStep): Request<Json> {
+    const request = this.peer.request("elicitation/create", questionParams(step, this.sessionId))
+    return { handle: request.id, answer: request.result }
+  }
+
+  accept(): Request<void> {
+    const request = this.peer.request("session/accept", { sessionId: this.sessionId })
+    return {
+      handle: request.id,
+      answer: request.result.then(
+        () => undefined,
+        () => undefined,
+      ),
+    }
+  }
+
   answered(_turn: number, id: string, _permission: PermissionStep, answer: Answer): void {
     this.update({ sessionUpdate: "tool_call_update", toolCallId: id, status: answer === "allow" ? "completed" : "failed" })
   }
@@ -274,7 +343,7 @@ class AcpWire implements TurnWire {
         return
       case "failed": {
         const frame = this.frame(settled.failure)
-        const said = this.profile.failureText?.(settled.failure.kind)
+        const said = settled.failure.said ?? this.profile.failureText?.(settled.failure.kind)
         if (said !== undefined) this.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: said } })
         prompt.reject(new RpcError(frame.code, frame.message, frame.data))
         return
@@ -294,6 +363,7 @@ interface Live {
 export class MockAgent {
   private readonly sessions = new Map<string, Live>()
   private readonly context: AgentContext
+  private takesQuestions = false
 
   constructor(
     private readonly peer: Peer,
@@ -302,7 +372,7 @@ export class MockAgent {
     this.context = new AgentContext(options)
     const handle = (method: string, run: (params: JsonObject) => Promise<Json> | Json): void =>
       peer.handle(method, run)
-    handle("initialize", () => this.initialize())
+    handle("initialize", (params) => this.initialize(params))
     handle("authenticate", () => this.authenticate())
     handle("session/new", (params) => this.newSession(params))
     handle("session/resume", (params) => this.resumeSession(params))
@@ -323,7 +393,10 @@ export class MockAgent {
     return this.options.profile
   }
 
-  private initialize(): Json {
+  private initialize(params: JsonObject): Json {
+    const capabilities = params["clientCapabilities"]
+    const elicitation = typeof capabilities === "object" && capabilities !== null && !Array.isArray(capabilities) ? capabilities["elicitation"] : undefined
+    this.takesQuestions = typeof elicitation === "object" && elicitation !== null && !Array.isArray(elicitation) && elicitation["form"] !== undefined
     const result = this.profile.initialize()
     const status = this.profile.authStatus(this.context.login())
     if (status) setImmediate(() => this.peer.notify("_auth/status_update", status))
@@ -355,22 +428,29 @@ export class MockAgent {
     if (login.kind !== "signed-in") throw new RpcError(AUTH_REQUIRED.code, AUTH_REQUIRED.message)
   }
 
-  private open(id: string, params: JsonObject): Live {
+  private open(id: string, params: JsonObject, opening: "session/new" | "session/resume"): Live {
     const cwd = String(params["cwd"] ?? process.cwd())
-    const wire = new AcpWire(this.peer, this.profile, id, cwd)
+    const wire = new AcpWire(this.peer, this.profile, id, cwd, () => this.takesQuestions)
     const host: TurnHost = {
       queue: this.profile.promptQueue,
       ...(this.profile.steering ? { steering: this.profile.steering } : {}),
-      steps: (text) => this.context.steps(text),
+      steps: (text, blocks) => this.context.steps(text, blocks),
       ...this.options.fixture,
       loginFailure: () => this.context.loginFailure(),
       fullAccess: (session) => this.profile.fullAccessMode !== null && session.mode === this.profile.fullAccessMode,
-      exit: (code) => this.options.exit(code),
+      exit: (code) => this.exit(code),
+      ...hostOptions(this.profile, this.options),
+      configuration: (session) => this.configuration(session),
     }
     const servers = mcpServers(params["mcpServers"] ?? [])
     const fixtureServer = this.options.fixtureServer
     if (fixtureServer && !servers.some(server => server.name === fixtureServer.name)) servers.push(fixtureServer)
-    const live: Live = { session: new MockSession(id, cwd, servers, host, wire), wire }
+    const session = new MockSession(id, cwd, servers, host, wire)
+    session.opening = opening
+    const meta = params["_meta"]
+    const systemPrompt = typeof meta === "object" && meta !== null && !Array.isArray(meta) ? meta["systemPrompt"] : undefined
+    if (typeof systemPrompt === "string") session.systemPrompt = systemPrompt
+    const live: Live = { session, wire }
     this.sessions.set(id, live)
     return live
   }
@@ -379,7 +459,7 @@ export class MockAgent {
     if (this.context.switched(ControlFile.SessionNew)) throw new RpcError(AUTH_REQUIRED.code, AUTH_REQUIRED.message)
     if (this.profile.sessionNewNeedsLogin) this.requireLogin()
     const id = randomUUID()
-    const live = this.open(id, params)
+    const live = this.open(id, params, "session/new")
     const result = this.profile.sessionNew(id, live.session.cwd)
     const modes = result["modes"]
     if (typeof modes === "object" && modes !== null && !Array.isArray(modes)) {
@@ -409,7 +489,7 @@ export class MockAgent {
     if (this.context.switched(ControlFile.SessionResume)) throw new RpcError(-32603, "Internal error")
     const id = String(params["sessionId"] ?? "")
     if (!id) throw new RpcError(-32602, "sessionId is required")
-    const live = this.sessions.get(id) ?? this.open(id, params)
+    const live = this.sessions.get(id) ?? this.open(id, params, "session/resume")
     const result = this.view(live.session)
     delete result["sessionId"]
     return result
@@ -433,6 +513,16 @@ export class MockAgent {
     return result
   }
 
+  private configuration(session: MockSession): JsonObject {
+    const options = this.view(session)["configOptions"]
+    const value = (id: string): string => {
+      if (!Array.isArray(options)) return ""
+      const found = options.find((option) => typeof option === "object" && option !== null && !Array.isArray(option) && option["id"] === id)
+      return typeof found === "object" && found !== null && !Array.isArray(found) ? String(found["currentValue"] ?? "") : ""
+    }
+    return { model: value("model") || (this.profile.modeIsModel ? (session.mode ?? "") : ""), mode: session.mode ?? value("mode") }
+  }
+
   private live(params: JsonObject): Live {
     const live = this.sessions.get(String(params["sessionId"] ?? ""))
     if (!live) throw new RpcError(-32002, `Session not found: ${String(params["sessionId"])}`)
@@ -441,12 +531,22 @@ export class MockAgent {
 
   private setMode(params: JsonObject): Json {
     const { session } = this.live(params)
-    session.mode = String(params["modeId"] ?? "")
+    const asked = String(params["modeId"] ?? "")
+    const elsewhere = this.context.switched(ControlFile.ModeElsewhere) ? this.otherMode(session, asked) : undefined
+    session.mode = elsewhere ?? asked
     this.peer.notify("session/update", {
       sessionId: session.id,
       update: { sessionUpdate: "current_mode_update", currentModeId: session.mode },
     })
     return {}
+  }
+
+  private otherMode(session: MockSession, asked: string): string | undefined {
+    const modes = this.view(session)["modes"]
+    const available = typeof modes === "object" && modes !== null && !Array.isArray(modes) ? modes["availableModes"] : undefined
+    if (!Array.isArray(available)) return undefined
+    const ids = available.flatMap((mode) => (typeof mode === "object" && mode !== null && !Array.isArray(mode) && typeof mode["id"] === "string" ? [mode["id"]] : []))
+    return ids.find((id) => id !== asked && id !== session.mode)
   }
 
   private setConfig(params: JsonObject): Json {
@@ -461,10 +561,11 @@ export class MockAgent {
 
   private prompt(params: JsonObject): Promise<Json> {
     const live = this.live(params)
-    const text = textOf(params["prompt"] ?? [])
+    const blocks = params["prompt"] ?? []
+    const text = textOf(blocks)
     return new Promise<Json>((resolve, reject) => {
       live.wire.pending = { resolve, reject }
-      live.session.prompt(text)
+      live.session.prompt(text, blocks)
     })
   }
 
@@ -496,6 +597,11 @@ export class MockAgent {
     return {}
   }
 
+  exit(code: number): void {
+    for (const live of this.sessions.values()) void live.session.close()
+    this.options.exit(code)
+  }
+
   private async shutdown(): Promise<void> {
     for (const live of this.sessions.values()) await live.session.close()
     this.sessions.clear()
@@ -503,6 +609,9 @@ export class MockAgent {
   }
 }
 
-export function serve(options: AgentOptions, input = process.stdin, output = process.stdout): MockAgent {
-  return new MockAgent(new Peer(input, output), options)
+export function serve(options: AgentOptions, input: Readable = process.stdin, output: Writable = process.stdout): MockAgent {
+  const agent: { current?: MockAgent } = {}
+  const exit = (code: number): void => (agent.current ? agent.current.exit(code) : options.exit(code))
+  agent.current = new MockAgent(new Peer(input, output, controlTap(options.control, options.env, exit)), options)
+  return agent.current
 }

@@ -39,7 +39,7 @@ capability.
 | `agent.modelClient` | the mock calls a model with the credential its launch gave it | no |
 | `agent.apiKeyTurn` | team turns through the egress with an API key | no |
 | `agent.adversarial` | the mock acts as an attacker on request | no |
-| `provider.fake` | the fake model provider | no |
+| `provider.fake` | the fake model provider (`fakeProvider`) | yes |
 
 ## Control folder
 
@@ -54,6 +54,25 @@ types are in `src/eval/control.ts`.
 | `calls.jsonl` | the mock | the check | every model call: path, credential kind, status |
 | `frames.jsonl` | the mock | the check | every frame sent and received, with a sequence number |
 
-`session-new`, `session-resume` and `model` are switches: see the
-[README](../README.md#control-folder). Only `next-turn.json` and the switches
-are read today; the other files are named and typed, with no behaviour yet.
+`session-new`, `session-resume`, `model` and `mode-elsewhere` are switches,
+each also nameable for one agent (`claude.session-new`): see the
+[README](../README.md#control-folder). `faults.json` (frames, hang, crash)
+is read at every ACP frame and `frames.jsonl` written at every one; the
+`adversarial` key of `faults.json`, `calls.jsonl` and `clock.jsonl` have no
+behaviour yet.
+
+## Model port
+
+The engine calls the model through `ModelPort` (`src/engine/turns.ts`):
+`call` for a `model` step, `credential` for a `credential` step, and an
+optional `turn` at the start of each turn of a credentialed session. The
+port is `AgentOptions.model`; `src/model/` (E2b) implements it from the
+credential the launch gave and sets it, and without it a `model` or
+`credential` step fails the turn as having no model endpoint.
+
+`turn` answers one of three ways: `{ usage }` plays the scenario and adds
+that usage to the turn's; `{ failure }` fails the prompt, and a failure's
+`said` text is sent as an agent message first (in place of the agent's own
+text for that kind); `{ ended: { text } }` sends `text` as one agent
+message and ends the turn `end_turn` with no usage, skipping the scenario,
+as Codex does when its model call finally fails.

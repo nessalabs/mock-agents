@@ -1,5 +1,5 @@
 import type { JsonObject } from "../engine/jsonrpc.js"
-import type { Profile } from "./profile.js"
+import { type Profile, mcpHandshake } from "./profile.js"
 
 const VERSION = "1.5.25"
 
@@ -22,6 +22,7 @@ export const antigravity: Profile = {
   agent: "antigravity",
   command: "mock-agy",
   adapter: { name: "Antigravity ACP Server", version: VERSION },
+  mcpHandshake: mcpHandshake("antigravity"),
   recorded: { initialize: false, sessionNew: false },
   account: { variable: "HOME", fallback: "", file: ".antigravity-mock/login.json" },
   promptQueue: "refuse",

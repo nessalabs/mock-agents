@@ -2,6 +2,7 @@ import type { LoginState } from "../accounts/store.js"
 import type { JsonObject } from "../engine/jsonrpc.js"
 import {
   type Profile,
+  mcpHandshake,
   RECORDED_SESSION,
   clone,
   recording,
@@ -34,6 +35,9 @@ export const claude: Profile = {
   signInExpired: acpFailure("sign-in-expired"),
   usageLimit: acpFailure("usage-limit"),
   permissionShowsOldText: false,
+  mcpHandshake: mcpHandshake("claude"),
+  mcpCallMeta: (id) => ({ "claudecode/toolUseId": id }),
+  accountVariable: "CLAUDE_CONFIG_DIR",
   mcpToolKind: "other",
   failureText: (kind) => (kind === "usage-limit" || kind === "sign-in-expired" ? FAILURES[kind].text : undefined),
 }

@@ -1,5 +1,12 @@
 export type QueuePolicy = "refuse" | "keep" | "cancel-all"
 
+export type Waits = "person" | "client"
+
+export interface Child {
+  readonly id: number
+  readonly outlives: boolean
+}
+
 /**
  * How an agent answers `_session/steering`, a message sent into a running turn.
  * `idle`: with no turn to join, claude-agent-acp answers promptRequired;
@@ -21,7 +28,7 @@ export type StopReason = "end_turn" | "cancelled" | "refusal" | "max_tokens" | "
 export type Phase =
   | { readonly kind: "idle" }
   | { readonly kind: "running"; readonly turn: number }
-  | { readonly kind: "asking"; readonly turn: number; readonly ask: number }
+  | { readonly kind: "asking"; readonly turn: number; readonly ask: number; readonly waits: Waits }
   | { readonly kind: "awaiting-cancel"; readonly turn: number }
 
 export interface SessionState {
@@ -33,6 +40,8 @@ export interface SessionState {
   readonly closed: boolean
   readonly nextSteer: number
   readonly held: readonly number[]
+  readonly nextChild: number
+  readonly children: readonly Child[]
 }
 
 export type Outcome =
@@ -42,8 +51,11 @@ export type Outcome =
 
 export type SessionEvent =
   | { readonly kind: "prompt" }
-  | { readonly kind: "ask"; readonly turn: number }
+  | { readonly kind: "ask"; readonly turn: number; readonly waits?: Waits }
   | { readonly kind: "answer"; readonly turn: number; readonly ask: number }
+  | { readonly kind: "expire"; readonly turn: number; readonly ask: number }
+  | { readonly kind: "spawn"; readonly turn: number; readonly outlives: boolean }
+  | { readonly kind: "exited"; readonly child: number }
   | { readonly kind: "await-cancel"; readonly turn: number }
   | { readonly kind: "cancel" }
   | { readonly kind: "finish"; readonly turn: number; readonly reason: StopReason }
@@ -63,6 +75,10 @@ export type Effect =
   | { readonly kind: "inject"; readonly turn: number; readonly steer: number }
   | { readonly kind: "adopt"; readonly turn: number; readonly steer: number }
   | { readonly kind: "forget"; readonly steer: number }
+  | { readonly kind: "spawned"; readonly turn: number; readonly child: number }
+  | { readonly kind: "reap"; readonly child: number }
+  | { readonly kind: "leave"; readonly child: number }
+  | { readonly kind: "gone"; readonly child: number }
 
 export interface Transition {
   readonly state: SessionState
@@ -78,6 +94,8 @@ export const initialSession: SessionState = {
   closed: false,
   nextSteer: 1,
   held: [],
+  nextChild: 1,
+  children: [],
 }
 
 export function currentTurn(state: SessionState): number | undefined {
@@ -125,7 +143,7 @@ function steer(state: SessionState, queue: QueuePolicy, steering: SteeringPolicy
   if (state.closed) return { state: numbered, effects: [answer("closed")] }
   const phase = state.phase
   if (phase.kind !== "idle" && !state.cancelled) {
-    if (phase.kind === "asking" && steering.asking === "hold") {
+    if (phase.kind === "asking" && phase.waits === "person" && steering.asking === "hold") {
       return { state: { ...numbered, held: [...state.held, id] }, effects: [answer("injected")] }
     }
     return { state: numbered, effects: [answer("injected"), { kind: "inject", turn: phase.turn, steer: id }] }
@@ -185,20 +203,38 @@ export function step(
       }
       const ask = state.nextAsk
       return {
-        state: { ...state, phase: { kind: "asking", turn: event.turn, ask }, nextAsk: ask + 1 },
+        state: { ...state, phase: { kind: "asking", turn: event.turn, ask, waits: event.waits ?? "person" }, nextAsk: ask + 1 },
         effects: [{ kind: "asked", turn: event.turn, ask }],
       }
     }
-    case "answer": {
+    case "answer":
+    case "expire": {
       if (phase.kind !== "asking" || phase.turn !== event.turn || phase.ask !== event.ask) {
         return { state, effects: [] }
       }
+      const withdrawn: Effect[] = event.kind === "expire" ? [{ kind: "withdraw", turn: event.turn, ask: event.ask }] : []
       return {
         state: { ...state, phase: { kind: "running", turn: event.turn }, held: [] },
         effects: [
+          ...withdrawn,
           { kind: "resume", turn: event.turn },
           ...state.held.map((steer): Effect => ({ kind: "inject", turn: event.turn, steer })),
         ],
+      }
+    }
+    case "spawn": {
+      if (!mayEmit(state, event.turn)) return { state, effects: [] }
+      const child = state.nextChild
+      return {
+        state: { ...state, nextChild: child + 1, children: [...state.children, { id: child, outlives: event.outlives }] },
+        effects: [{ kind: "spawned", turn: event.turn, child }],
+      }
+    }
+    case "exited": {
+      if (!state.children.some((child) => child.id === event.child)) return { state, effects: [] }
+      return {
+        state: { ...state, children: state.children.filter((child) => child.id !== event.child) },
+        effects: [{ kind: "gone", child: event.child }],
       }
     }
     case "await-cancel": {
@@ -257,12 +293,15 @@ export function step(
         outcome: { kind: "stopped", reason: "cancelled" },
       }))
       const forgotten: Effect[] = state.held.map((steer) => ({ kind: "forget", steer }))
-      const closed: SessionState = { ...state, closed: true, queued: [], held: [] }
-      if (phase.kind === "idle") return { state: closed, effects: refusals }
+      const reaped: Effect[] = state.children.map((child): Effect =>
+        child.outlives ? { kind: "leave", child: child.id } : { kind: "reap", child: child.id },
+      )
+      const closed: SessionState = { ...state, closed: true, queued: [], held: [], children: [] }
+      if (phase.kind === "idle") return { state: closed, effects: [...reaped, ...refusals] }
       const withdraw: Effect[] =
         phase.kind === "asking" ? [{ kind: "withdraw", turn: phase.turn, ask: phase.ask }] : []
       const ended = settleCurrent({ ...closed, cancelled: true }, { kind: "stopped", reason: "cancelled" })
-      return { state: ended.state, effects: [...withdraw, ...forgotten, ...ended.effects, ...refusals] }
+      return { state: ended.state, effects: [...withdraw, ...forgotten, ...reaped, ...ended.effects, ...refusals] }
     }
     case "steer":
       return steer(state, queue, steering)

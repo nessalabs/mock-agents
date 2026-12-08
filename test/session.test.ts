@@ -15,12 +15,16 @@ type Machine = {
 }
 
 type SteerFate = "held" | "delivered" | "adopted" | "forgotten" | "not taken"
+type AskFate = "open" | "answered" | "withdrawn"
+type ChildFate = "running" | "exited" | "reaped" | "left"
 
 interface World {
   readonly state: SessionState
   readonly settled: Readonly<Record<number, Outcome>>
   readonly cancelMarked: readonly number[]
   readonly steers: Readonly<Record<number, SteerFate>>
+  readonly asks: Readonly<Record<number, AskFate>>
+  readonly children: Readonly<Record<number, { readonly outlives: boolean; readonly fate: ChildFate }>>
 }
 
 interface Setup {
@@ -34,6 +38,7 @@ const MAX_STEERS = 2
 
 const TURNS = [1, 2, 3]
 const ASKS = [1, 2]
+const CHILDREN = [1, 2]
 const MAX_PROMPTS = 3
 const DEPTH = 9
 
@@ -42,17 +47,35 @@ function events(setup: Setup): SessionEvent[] {
   if (setup.steering) all.push({ kind: "steer" })
   for (const turn of TURNS) {
     all.push({ kind: "ask", turn })
+    all.push({ kind: "ask", turn, waits: "client" })
+    all.push({ kind: "spawn", turn, outlives: false })
+    all.push({ kind: "spawn", turn, outlives: true })
     all.push({ kind: "await-cancel", turn })
     all.push({ kind: "finish", turn, reason: "end_turn" })
     all.push({ kind: "fail", turn, error: "x" })
-    for (const ask of ASKS) all.push({ kind: "answer", turn, ask })
+    for (const ask of ASKS) {
+      all.push({ kind: "answer", turn, ask })
+      all.push({ kind: "expire", turn, ask })
+    }
   }
+  for (const child of CHILDREN) all.push({ kind: "exited", child })
   return all
 }
 
 function check(m: Machine, world: World, { queue }: Setup): void {
   const { state, settled } = world
-  if (state.held.length > 0) assert.equal(state.phase.kind, "asking", "only an open ask holds steers")
+  if (state.held.length > 0) {
+    assert.ok(state.phase.kind === "asking" && state.phase.waits === "person", "only an open wait on the person holds steers")
+  }
+  for (const [ask, fate] of Object.entries(world.asks)) {
+    const open = state.phase.kind === "asking" && state.phase.ask === Number(ask)
+    assert.equal(fate === "open", open, `ask ${ask} is open exactly while the session waits on it`)
+  }
+  for (const [child, { fate }] of Object.entries(world.children)) {
+    const running = state.children.some((each) => each.id === Number(child))
+    assert.equal(fate === "running", running, `child ${child} is running exactly while the session holds it`)
+  }
+  if (state.closed) assert.deepEqual(state.children, [], "a closed session holds no child")
   for (const [steer, fate] of Object.entries(world.steers)) {
     assert.equal(fate === "held", state.held.includes(Number(steer)), `steer ${steer} is held exactly while the state holds it`)
   }
@@ -121,6 +144,71 @@ function steerFates(m: Machine, world: World, event: SessionEvent, transition: T
   return steers
 }
 
+function askFates(world: World, event: SessionEvent, transition: Transition): Record<number, AskFate> {
+  const asks: Record<number, AskFate> = { ...world.asks }
+  for (const effect of transition.effects) {
+    if (effect.kind === "asked") {
+      assert.equal(effect.ask in asks, false, `ask ${effect.ask} is opened once`)
+      asks[effect.ask] = "open"
+    }
+    if (effect.kind === "withdraw") {
+      assert.equal(asks[effect.ask], "open", `ask ${effect.ask} is withdrawn only while open`)
+      asks[effect.ask] = "withdrawn"
+    }
+  }
+  if (event.kind === "answer" && transition.effects.some((effect) => effect.kind === "resume")) {
+    assert.equal(asks[event.ask], "open", `ask ${event.ask} is answered only while open`)
+    asks[event.ask] = "answered"
+  }
+  if (event.kind === "expire") {
+    const resumed = transition.effects.some((effect) => effect.kind === "resume")
+    if (resumed) {
+      assert.equal(asks[event.ask], "withdrawn", `an expired ask ${event.ask} is withdrawn`)
+      assert.equal(transition.state.cancelled, false, "an expired ask does not cancel the turn")
+    } else assert.deepEqual(transition.state, world.state, "a stale expiry changes nothing")
+  }
+  return asks
+}
+
+function childFates(m: Machine, world: World, event: SessionEvent, transition: Transition): World["children"] {
+  const children: Record<number, { outlives: boolean; fate: ChildFate }> = { ...world.children }
+  for (const effect of transition.effects) {
+    if (effect.kind === "spawned") {
+      assert.equal(event.kind, "spawn", "only a spawn starts a child")
+      assert.ok(m.mayEmit(world.state, effect.turn), `child ${effect.child} is started only by a turn that may still act`)
+      assert.equal(effect.child in children, false, `child ${effect.child} is started once`)
+      children[effect.child] = { outlives: event.kind === "spawn" && event.outlives, fate: "running" }
+    }
+    if (effect.kind === "reap") {
+      const child = children[effect.child]
+      assert.ok(child?.fate === "running", `child ${effect.child} is reaped only while running`)
+      assert.equal(child.outlives, false, `child ${effect.child} that outlives its parent is never reaped`)
+      children[effect.child] = { ...child, fate: "reaped" }
+    }
+    if (effect.kind === "leave") {
+      const child = children[effect.child]
+      assert.ok(child?.fate === "running", `child ${effect.child} is left only while running`)
+      assert.equal(child.outlives, true, `child ${effect.child} is left behind only when it outlives its parent`)
+      children[effect.child] = { ...child, fate: "left" }
+    }
+    if (effect.kind === "gone") {
+      const child = children[effect.child]
+      assert.equal(event.kind, "exited", "only an exit lets a child go")
+      assert.ok(child?.fate === "running", `child ${effect.child} is let go only while running`)
+      children[effect.child] = { ...child, fate: "exited" }
+    }
+  }
+  if (event.kind === "spawn" && !transition.effects.some((effect) => effect.kind === "spawned")) {
+    assert.deepEqual(transition.state, world.state, "a refused spawn changes nothing")
+  }
+  if (event.kind === "exited") {
+    const child = world.children[event.child]
+    if (child?.fate === "running") assert.equal(children[event.child]?.fate, "exited", `the exit of held child ${event.child} lets it go`)
+    else assert.deepEqual(transition.state, world.state, "an exit of a child not held changes nothing")
+  }
+  return children
+}
+
 function advance(m: Machine, world: World, event: SessionEvent, setup: Setup): World {
   const queue = setup.queue
   const before = m.currentTurn(world.state)
@@ -173,12 +261,21 @@ function advance(m: Machine, world: World, event: SessionEvent, setup: Setup): W
       : event.kind === "cancel" && before !== undefined && before in settled && !(before in world.settled)
         ? [...world.cancelMarked, before, ...droppedByCancel]
         : [...world.cancelMarked, ...droppedByCancel]
-  return { state: transition.state, settled, cancelMarked, steers: steerFates(m, world, event, transition) }
+  return {
+    state: transition.state,
+    settled,
+    cancelMarked,
+    steers: steerFates(m, world, event, transition),
+    asks: askFates(world, event, transition),
+    children: childFates(m, world, event, transition),
+  }
 }
 
 function explore(m: Machine, setup: Setup): void {
   const queue = setup.queue
-  let frontier: World[] = [{ state: m.initialSession, settled: {}, cancelMarked: [], steers: {} }]
+  let frontier: World[] = [{ state: m.initialSession, settled: {}, cancelMarked: [], steers: {}, asks: {}, children: {} }]
+  const childFatesSeen = new Set<ChildFate>()
+  const askFatesSeen = new Set<AskFate>()
   const fates = new Set<SteerFate>()
   const seen = new Set<string>()
   let explored = 0
@@ -190,9 +287,13 @@ function explore(m: Machine, setup: Setup): void {
       for (const event of events(setup)) {
         if (event.kind === "prompt" && world.state.nextTurn > MAX_PROMPTS) continue
         if (event.kind === "steer" && (world.state.nextSteer > MAX_STEERS || world.state.nextTurn > MAX_PROMPTS)) continue
+        if (event.kind === "ask" && world.state.nextAsk > ASKS.length) continue
+        if (event.kind === "spawn" && world.state.nextChild > CHILDREN.length) continue
         const after = advance(m, world, event, setup)
         check(m, after, setup)
         for (const fate of Object.values(after.steers)) fates.add(fate)
+        for (const { fate } of Object.values(after.children)) childFatesSeen.add(fate)
+        for (const fate of Object.values(after.asks)) askFatesSeen.add(fate)
         if (Object.values(after.settled).some((o) => o.kind === "stopped" && o.reason === "cancelled")) {
           sawSettledCancelled = true
         }
@@ -208,6 +309,8 @@ function explore(m: Machine, setup: Setup): void {
   }
   assert.ok(explored > 1000, `explored ${explored} states`)
   assert.ok(sawSettledCancelled, "some path settles a turn as cancelled")
+  for (const fate of ["running", "exited", "reaped", "left"] as const) assert.ok(childFatesSeen.has(fate), `some child is ${fate}`)
+  for (const fate of ["open", "answered", "withdrawn"] as const) assert.ok(askFatesSeen.has(fate), `some ask is ${fate}`)
   if (queue === "keep") assert.ok(sawQueuedStart, "some path starts a queued turn")
   if (setup.steering?.asking === "hold") {
     for (const fate of ["delivered", "adopted", "forgotten", "not taken"] as const) assert.ok(fates.has(fate), `some steer is ${fate}`)
@@ -319,6 +422,56 @@ const CONTROLS: Array<{ name: string; from: string; to: string; queue: QueuePoli
     to: "return { state: marked, effects: [...dropped] }",
     queue: "refuse",
     rule: /marking a turn cancelled aborts its work/,
+  },
+  {
+    name: "a close does not reap a child that does not outlive its parent",
+    from: "const reaped = state.children.map(",
+    to: "const reaped = state.children.filter((child) => child.outlives).map(",
+    queue: "keep",
+    rule: /child \d is running exactly while the session holds it/,
+  },
+  {
+    name: "a close reaps a child that outlives its parent",
+    from: 'child.outlives ? { kind: "leave", child: child.id } : { kind: "reap", child: child.id }',
+    to: '({ kind: "reap", child: child.id })',
+    queue: "keep",
+    rule: /that outlives its parent is never reaped/,
+  },
+  {
+    name: "a closed session keeps its children",
+    from: "closed: true, queued: [], held: [], children: [] }",
+    to: "closed: true, queued: [], held: [] }",
+    queue: "refuse",
+    rule: /a closed session holds no child|child \d is running exactly while/,
+  },
+  {
+    name: "a cancelled turn starts a child",
+    from: "if (!mayEmit(state, event.turn))",
+    to: "if (currentTurn(state) !== event.turn)",
+    queue: "refuse",
+    rule: /is started only by a turn that may still act/,
+  },
+  {
+    name: "an exit of a held child does not let it go",
+    from: 'effects: [{ kind: "gone", child: event.child }],',
+    to: "effects: [],",
+    queue: "refuse",
+    rule: /the exit of held child \d lets it go/,
+  },
+  {
+    name: "an expired ask is not withdrawn",
+    from: 'const withdrawn = event.kind === "expire" ? [{ kind: "withdraw", turn: event.turn, ask: event.ask }] : [];',
+    to: "const withdrawn = [];",
+    queue: "refuse",
+    rule: /an expired ask \d is withdrawn/,
+  },
+  {
+    name: "a wait on the client holds steers",
+    from: 'phase.waits === "person" && steering.asking === "hold"',
+    to: 'steering.asking === "hold"',
+    queue: "cancel-all",
+    steering: CLAUDE_STEERING,
+    rule: /only an open wait on the person holds steers/,
   },
   {
     name: "a stale answer resumes the turn",

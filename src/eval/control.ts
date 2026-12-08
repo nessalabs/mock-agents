@@ -7,6 +7,7 @@ export const ControlFile = {
   SessionNew: "session-new",
   SessionResume: "session-resume",
   Model: "model",
+  ModeElsewhere: "mode-elsewhere",
   NextTurn: "next-turn.json",
   Clock: "clock.jsonl",
   Faults: "faults.json",

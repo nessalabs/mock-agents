@@ -87,7 +87,8 @@ export function startMock(agent: Agent, control: Peer, endpoint: string) {
     const id = "call_" + randomUUID()
     const sessionId = session.id,
       name = current.title,
-      args = current.call?.arguments ?? {}
+      given = current.call?.arguments,
+      args = typeof given === "object" ? given : {}
     const elevated =
       agent === Agent.Codex &&
       name === "exec_command" &&

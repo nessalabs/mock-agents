@@ -143,6 +143,7 @@ a persistent Gemini quota case that can take several minutes.
 | `mock-codex` | `codex-acp` 1.12.0 and `codex` | `login`, `login status`, `logout` | `CODEX_HOME` (default `~/.codex`) |
 | `mock-opencode` | `opencode acp` 1.18.31 | none (API key) | none |
 | `mock-kiro` | `kiro-cli acp` 3.8.0 | none (API key) | none |
+| `mock-quokka` | a plain ACP agent with no config options (Nessa's test-only agent) | none | `QUOKKA_HOME` (reported only) |
 | `mock-agy` | `agy acp` 1.5.25 (Antigravity) | `acp --login`; `-p "/usage" --output-format json` reads quota; ACP `logout` signs out | `HOME` (a mock file in `~/.antigravity-mock/`; the real login is a keychain item found through `HOME`) |
 
 ```sh
@@ -159,6 +160,14 @@ CLAUDE_CONFIG_DIR=/tmp/work mock-claude acp --scenario fixtures/tour.json
 - `--control <dir>`: a folder whose files change behaviour while the process
   runs (see below).
 - `--assume-signed-in`: skip the account folder and act signed in.
+- `--holds-asks`: a permission or question waits for its answer as long as it
+  takes. Without it, one not answered within 120 s (a question 300 s) fails
+  its turn.
+- `--accept-before-pause`: before each `pause` the agent sends
+  `session/accept` and waits (10 s at most) for any answer, so a host can
+  confirm it has taken every update sent before the pause.
+- `--deadline-ms <ms>`: one deadline for permissions, questions and
+  `session/accept`, for tests.
 
 Login options: `--account <name>`, `--expires-in <seconds>` (negative for an
 already expired login, written `--expires-in=-1`), `--limited` (every turn hits
@@ -206,7 +215,10 @@ Recordings live in `recordings/`, cleaned of session ids and local paths.
 ## Scenarios
 
 A scenario is a list of turns. A turn answers the first prompt whose text
-contains its `when`; one turn without `when` answers every other prompt.
+contains its `when`, or that links a file (`resource_link`) whose name
+contains its `whenFile`; one turn with neither answers every other prompt. A
+turn whose `when` contains an earlier turn's `when` could never be reached,
+and is refused.
 
 ```json
 {
@@ -223,13 +235,17 @@ contains its `when`; one turn without `when` answers every other prompt.
 
 | Step | What it does |
 | --- | --- |
-| `text` | `agent_message_chunk` per chunk, one message id; `delayMs` waits between chunks, not before the first |
+| `text` | `agent_message_chunk` per chunk, one message id; `delayMs` waits between chunks, not before the first; `continues: true` keeps the message id of the text before it |
 | `thought` | `agent_thought_chunk` per chunk |
 | `plan` | a `plan` update with `entries` |
-| `tool` | a tool call, `in_progress`, then `completed` (or `status`); with `call: { server, tool, arguments }` it really calls that MCP server from the session's `mcpServers` (stdio, streamable `http` or legacy `sse`) |
+| `tool` | a tool call, `in_progress`, then `completed` (or `status`); with `call: { server, tool, arguments }` it really calls that MCP server from the session's `mcpServers` (stdio, streamable `http` or legacy `sse`); `save` keeps the result's `structuredContent` (or the JSON object its first text block holds), and an error result then fails the turn unless `keepErrors: true`, while without `save` an error result only marks the call failed, as in Nessa's scripted agent; `save` needs `call`; `times` (2 to 32) makes the same call that many times at once, saves every result in order and never fails the turn |
 | `permission` | announces a call and sends `session/request_permission`; runs `allow`, `deny` or `cancelled` steps by the answer; asks nothing in the agent's full-access mode |
-| `edit` | writes `newText` to `path` inside the session folder and reports a diff |
-| `run` | runs `script` with `/bin/sh` in the session folder as an `execute` tool call |
+| `question` | sends ACP's form elicitation (`elicitation/create`), one field per `fields` entry (`key`, `prompt`, `options` of `value` and `label`), and keeps the answer (`action`, and `content` when accepted; a `decline` or `cancel` is kept like any answer) under `save`; fails the turn when the client did not offer `elicitation.form` or answers with an error, as a permission request answered with an error does |
+| `write` | writes `text` to the relative `path` in the session folder, sending nothing |
+| `model` | calls the model the launch gave the agent (`calls`, `parallel`, `stream`, `retries`, `tools`, `text`, `model`), says the answers with `say`, keeps them with `save`; a refused answer fails the turn unless `keepErrors`; their usage is the prompt result's. Fails when the launch gave no model |
+| `credential` | runs the launch's credential helper and keeps what it printed under `save` |
+| `edit` | writes `newText` to `path` inside the session folder and reports a diff; like `write`, refuses a path that a link leads out of the folder |
+| `run` | runs `script` with `/bin/sh` in the session folder as an `execute` tool call; with `background: true` it starts it and goes on (`save` keeps its `pid`; a script that cannot start fails the turn), in a process group of its own, and when the session closes, the agent crashes or exits, or it gets SIGTERM, SIGINT or SIGHUP, kills that whole group, even if the script itself has already exited (a SIGKILL of the agent leaves the group running); `outlives: true` instead leaves it running in the agent's process group, for whoever stops that group |
 | `pause` | waits `ms`, or stops at a cancel |
 | `wait-cancel` | waits for `session/cancel` |
 | `fail` | fails the prompt with `-32603` and `message` |
@@ -237,6 +253,28 @@ contains its `when`; one turn without `when` answers every other prompt.
 | `end` | ends the turn (`stopReason`, `usage`) |
 | `crash` | exits the process with `code` |
 | `hang` | never answers until cancelled |
+
+Text, tool arguments, writes and model text may name a value as
+`${name.path}`: anything a step saved, and `prompt` (`text`, `id`,
+`arguments`: the JSON between ` args:` and ` :args`, `source`, `images`,
+`files`), `session` (`id`, `opening`, `cwd`, `systemPrompt`, `accountFolder`,
+`signIns`, `signInTails`), `configuration` (`model`, `mode`) and
+`credentials` (`githubToken`, `gitPassword`, as fingerprints, never the
+secret; the helper runs in the session folder). A `credential` step keeps
+the secret itself, so a step that names it sends it. A whole-string
+reference keeps the value's type; a `tool`'s whole `arguments` may be one.
+A `run` script takes none. A scenario that names something its turn never
+saves is refused when it loads; a field that is missing at run time fails
+the turn.
+
+Permission branches are keyed by meaning (`allow`, `deny`, `cancelled`),
+never by an option id, so one scenario runs against every agent.
+
+Each agent's MCP client asks for the protocol revision its pinned real
+client asks for, and refuses a server that answers one it would refuse
+(`recordings/mcp-clients.json`, recorded from the real binaries). Claude's
+calls carry the ACP call id in `_meta["claudecode/toolUseId"]`, as Claude
+Code does.
 
 A scenario is checked when it loads: an unknown step or field, or a field
 of the wrong type, stops the process before it serves anything. A bad
@@ -256,6 +294,16 @@ With `--control <dir>`:
   Authentication required.
 - `session-resume`: while it exists, `session/resume` fails with `-32603`.
 - `model`: while it exists, setting the `model` config option fails.
+- `mode-elsewhere`: while it exists, `session/set_mode` moves the session to
+  a mode that is neither the one asked for nor the current one.
+- Each of these may also be named for one agent, such as
+  `claude.session-new`, so several mocks can share a folder.
+- `faults.json`: `{"frames":{"delayMs":[low,high]},"hang":true,"crash":true}`.
+  Frames are delayed by a random time in the range, in order
+  (`MOCK_AGENTS_SEED` fixes the draws); `hang` stops reading and sending;
+  `crash` exits with code 1 at the next frame. Read at every frame.
+- `frames.jsonl`: every ACP frame the mock received or sent, in wire order,
+  `{"seq","direction","frame"}`.
 - `next-turn.json`: one turn (`{ "steps": [...] }`) the next prompt plays
   instead of the scenario; the file is removed when it is used.
 
@@ -278,6 +326,16 @@ Nessa that is the agent's runtime override in `config.json`:
   "command": "/usr/local/bin/mock-claude", "args": ["acp", "--scenario", "/path/turns.json"],
   "model": "default", "toolsEnabled": true } } } }
 ```
+
+## Model providers
+
+`mockApi()` answers any route with any queued reply; `mockApi({ format })` is
+a model server whose replies are queued with `reply`, `callTool`, `fail`,
+`hang` and `answer(status)`, which answers any HTTP status in that API's own
+error shape. `fakeProvider()` is a keyed Anthropic Messages and OpenAI
+Responses provider: it mints keys per account (`key`), revokes them
+(`revoke`), records every request (`seen`), answers seeded usage, fails, cuts
+or holds matching requests, serves cost reports and writes a price book.
 
 ## How it works
 

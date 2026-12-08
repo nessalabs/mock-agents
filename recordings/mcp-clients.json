@@ -1,0 +1,48 @@
+{
+  "comment": "Recorded by nessa-agent scripts/agents/record-mcp-clients.mjs from the real pinned binaries (nessa-agent 866a68e scripts/agents/mcp-clients.json): the MCP protocol revision each client asks for and the revisions it accepts.",
+  "agents": {
+    "antigravity": {
+      "version": "1.5.25",
+      "asks": "2025-11-25",
+      "accepts": [
+        "2026-07-28",
+        "2025-11-25",
+        "2025-06-18",
+        "2025-03-26",
+        "2024-11-05"
+      ]
+    },
+    "claude": {
+      "version": "0.3.257",
+      "asks": "2025-11-25",
+      "accepts": [
+        "2025-11-25",
+        "2025-06-18",
+        "2025-03-26",
+        "2024-11-05",
+        "2024-10-07"
+      ]
+    },
+    "codex": {
+      "version": "0.154.0-linux-x64",
+      "asks": "2025-06-18",
+      "accepts": "any"
+    },
+    "kiro": {
+      "version": "3.8.0",
+      "asks": "2025-06-18",
+      "accepts": "any"
+    },
+    "opencode": {
+      "version": "1.18.31",
+      "asks": "2025-11-25",
+      "accepts": [
+        "2025-11-25",
+        "2025-06-18",
+        "2025-03-26",
+        "2024-11-05",
+        "2024-10-07"
+      ]
+    }
+  }
+}

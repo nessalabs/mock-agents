@@ -1,7 +1,7 @@
 import type { LoginState } from "../accounts/store.js"
 import type { JsonObject } from "../engine/jsonrpc.js"
 import { UNAUTHORIZED_MESSAGE, USAGE_LIMIT_MESSAGE, acpFrame } from "./codex-failures.js"
-import { type Profile, clone, recording, resultOf } from "./profile.js"
+import { type Profile, clone, mcpHandshake, recording, resultOf } from "./profile.js"
 
 const frames = recording("codex-acp-1.12.0.handshake.json")
 
@@ -21,6 +21,8 @@ export const codex: Profile = {
   steering: { idle: "start-turn", asking: "inject" },
   sessionNewNeedsLogin: true,
   fullAccessMode: "agent-full-access",
+  mcpHandshake: mcpHandshake("codex"),
+  accountVariable: "CODEX_HOME",
   initialize: () => clone(resultOf(frames, 1)),
   authStatus(login: LoginState): JsonObject {
     if (login.kind !== "signed-in") return { authStatus: { kind: "none", label: "Not logged in" } }
