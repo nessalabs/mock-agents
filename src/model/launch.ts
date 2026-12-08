@@ -1,0 +1,122 @@
+import { existsSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+import type { Json } from "../engine/jsonrpc.js"
+import { parseToml, tableAt } from "./toml.js"
+
+export type ModelAgent = "claude" | "codex"
+export type WireApi = "anthropic" | "responses"
+
+export interface HelperSpec {
+  readonly command: string
+  readonly args: readonly string[] | null
+  readonly ttlMs: number
+}
+
+export interface ModelLaunch {
+  readonly agent: ModelAgent
+  readonly api: WireApi
+  readonly baseUrl: string
+  readonly helper: HelperSpec
+  readonly model: string
+  readonly env: NodeJS.ProcessEnv
+}
+
+export const CLAUDE_HELPER_TTL_MS = 300_000
+export const CODEX_HELPER_TTL_MS = 300_000
+export const CLAUDE_MODEL = "claude-opus-5"
+export const CODEX_MODEL = "gpt-6-astra"
+
+function text(value: Json | undefined): string | undefined {
+  return typeof value === "string" && value !== "" ? value : undefined
+}
+
+function field(value: Json | undefined, key: string): Json | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value) && Object.hasOwn(value, key) ? value[key] : undefined
+}
+
+export function claudeSessionSettings(params: Json | undefined): Json | undefined {
+  return field(field(field(field(params, "_meta"), "claudeCode"), "options"), "settings")
+}
+
+export function claudeArgvSettings(argv: readonly string[]): Json | undefined {
+  let found: string | undefined
+  argv.forEach((arg, at) => {
+    if (arg === "--settings") found = argv[at + 1]
+    else if (arg.startsWith("--settings=")) found = arg.slice("--settings=".length)
+  })
+  if (found === undefined) return undefined
+  const source = found.trimStart().startsWith("{") ? found : existsSync(found) ? readFileSync(found, "utf8") : undefined
+  if (source === undefined) return undefined
+  try {
+    return JSON.parse(source) as Json
+  } catch {
+    return undefined
+  }
+}
+
+function positive(value: string | number | undefined, fallback: number): number {
+  const n = Number(value)
+  return Number.isFinite(n) && n > 0 ? n : fallback
+}
+
+export function claudeLaunch(env: NodeJS.ProcessEnv, settings: Json | undefined): ModelLaunch | null {
+  const base = text(env["ANTHROPIC_BASE_URL"])
+  const command = text(field(settings, "apiKeyHelper"))
+  if (!base || !command) return null
+  return {
+    agent: "claude",
+    api: "anthropic",
+    baseUrl: base.replace(/\/+$/, ""),
+    helper: { command, args: null, ttlMs: positive(env["CLAUDE_CODE_API_KEY_HELPER_TTL_MS"], CLAUDE_HELPER_TTL_MS) },
+    model: text(field(settings, "model")) ?? text(env["ANTHROPIC_MODEL"]) ?? CLAUDE_MODEL,
+    env,
+  }
+}
+
+export function codexHome(env: NodeJS.ProcessEnv): string | undefined {
+  return text(env["CODEX_HOME"]) ?? (text(env["HOME"]) ? join(env["HOME"]!, ".codex") : undefined)
+}
+
+export function codexLaunch(env: NodeJS.ProcessEnv): ModelLaunch | null {
+  const home = codexHome(env)
+  if (!home) return null
+  const path = join(home, "config.toml")
+  if (!existsSync(path)) return null
+  const config = parseToml(readFileSync(path, "utf8"))
+  const id = config["model_provider"]
+  if (typeof id !== "string") return null
+  const provider = tableAt(config, "model_providers", id)
+  const base = provider?.["base_url"]
+  if (typeof base !== "string" || base === "") return null
+  if (provider?.["wire_api"] !== "responses") throw new Error(`config.toml: model provider ${id} is not wire_api "responses"`)
+  const auth = tableAt(config, "model_providers", id, "auth")
+  const command = auth?.["command"]
+  if (typeof command !== "string" || command === "") return null
+  const args = auth?.["args"]
+  const refresh = auth?.["refresh_interval_ms"]
+  const model = config["model"]
+  return {
+    agent: "codex",
+    api: "responses",
+    baseUrl: base.replace(/\/+$/, ""),
+    helper: {
+      command,
+      args: Array.isArray(args) ? args.map(String) : [],
+      ttlMs: positive(typeof refresh === "number" ? refresh : undefined, CODEX_HELPER_TTL_MS),
+    },
+    model: typeof model === "string" && model !== "" ? model : CODEX_MODEL,
+    env,
+  }
+}
+
+export interface LaunchSource {
+  readonly env: NodeJS.ProcessEnv
+  readonly sessionParams?: Json
+  readonly argv?: readonly string[]
+}
+
+export function modelLaunch(agent: string, source: LaunchSource): ModelLaunch | null {
+  if (agent === "claude") return claudeLaunch(source.env, source.argv ? claudeArgvSettings(source.argv) : claudeSessionSettings(source.sessionParams))
+  if (agent === "codex") return codexLaunch(source.env)
+  return null
+}

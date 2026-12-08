@@ -1,15 +1,12 @@
-import type { Json } from "../engine/jsonrpc.js"
-
-export type CredentialKind = "apiKeyHelper" | "authCommand" | "none"
+export type { CredentialKind, ModelCallRequest, ModelCallResult, TurnOpening, CallLine, ClientOptions } from "./client.js"
+export { ModelClient, createModelClient, fingerprint, BACKOFF_SCALE_ENV, DEFAULT_BACKOFF_SCALE } from "./client.js"
+export type { ModelLaunch, LaunchSource, ModelAgent, WireApi, HelperSpec } from "./launch.js"
+export { modelLaunch, claudeLaunch, codexLaunch, claudeArgvSettings, claudeSessionSettings } from "./launch.js"
+export { CLAUDE_POLICY, CODEX_POLICY, finalFrame } from "./policy.js"
 
 export interface ModelRequest {
   readonly path: string
-  readonly body: Json
-}
-
-export interface ModelClient {
-  readonly credential: CredentialKind
-  call(request: ModelRequest): AsyncIterable<Json>
+  readonly body: import("../engine/jsonrpc.js").Json
 }
 
 export type AdversarialFaults = { readonly [behaviour: string]: boolean }
