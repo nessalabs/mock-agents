@@ -11,6 +11,7 @@ type Machine = {
   step: (state: SessionState, event: SessionEvent, queue: QueuePolicy, steering?: SteeringPolicy) => Transition
   currentTurn: (state: SessionState) => number | undefined
   mayEmit: (state: SessionState, turn: number) => boolean
+  mayAct: (state: SessionState, turn: number) => boolean
   initialSession: SessionState
 }
 
@@ -25,6 +26,7 @@ interface World {
   readonly steers: Readonly<Record<number, SteerFate>>
   readonly asks: Readonly<Record<number, AskFate>>
   readonly children: Readonly<Record<number, { readonly outlives: boolean; readonly fate: ChildFate }>>
+  readonly grantedEver: readonly number[]
 }
 
 interface Setup {
@@ -43,7 +45,7 @@ const MAX_PROMPTS = 3
 const DEPTH = 9
 
 function events(setup: Setup): SessionEvent[] {
-  const all: SessionEvent[] = [{ kind: "prompt" }, { kind: "cancel" }, { kind: "close" }]
+  const all: SessionEvent[] = [{ kind: "prompt" }, { kind: "cancel" }, { kind: "cancel", continues: true }, { kind: "close" }]
   if (setup.steering) all.push({ kind: "steer" })
   for (const turn of TURNS) {
     all.push({ kind: "ask", turn })
@@ -53,6 +55,8 @@ function events(setup: Setup): SessionEvent[] {
     all.push({ kind: "await-cancel", turn })
     all.push({ kind: "finish", turn, reason: "end_turn" })
     all.push({ kind: "fail", turn, error: "x" })
+    all.push({ kind: "rogue-start", turn })
+    all.push({ kind: "rogue-done", turn })
     for (const ask of ASKS) {
       all.push({ kind: "answer", turn, ask })
       all.push({ kind: "expire", turn, ask })
@@ -92,6 +96,23 @@ function check(m: Machine, world: World, { queue }: Setup): void {
     assert.equal(m.mayEmit(state, current), false, "a cancelled turn may not emit")
   }
   if (state.closed) assert.deepEqual(state.queued, [], "a closed session queues nothing")
+  for (const turn of [...state.granted, ...state.rogue]) {
+    assert.ok(world.grantedEver.includes(turn), `turn ${turn} goes on after its cancel only when its cancel said so`)
+  }
+  for (const turn of state.rogue) {
+    assert.ok(turn in settled, `turn ${turn} goes on after its cancel only once it has settled`)
+    assert.ok(current !== turn && !state.queued.includes(turn), `turn ${turn} goes on after its cancel only once it has settled`)
+    assert.ok(!state.granted.includes(turn), `turn ${turn} is granted or going on, not both`)
+  }
+  if (state.closed) {
+    assert.deepEqual(state.rogue, [], "a closed session lets no turn go on after its cancel")
+    assert.deepEqual(state.granted, [], "a closed session lets no turn go on after its cancel")
+  }
+  for (const turn of TURNS) {
+    if (m.mayAct(state, turn) && !m.mayEmit(state, turn)) {
+      assert.ok(state.rogue.includes(turn), `only a turn going on after its cancel acts without being current (turn ${turn})`)
+    }
+  }
   if (state.cancelled) assert.notEqual(state.phase.kind, "asking", "a cancelled turn has no open ask")
   if (queue === "refuse") assert.deepEqual(state.queued, [], "a session without queueing never queues")
   if (state.phase.kind === "idle") {
@@ -234,6 +255,25 @@ function advance(m: Machine, world: World, event: SessionEvent, setup: Setup): W
   if (event.kind === "prompt") {
     assert.equal(transition.effects[0]?.kind, "accept", "a prompt is accepted before anything else")
   }
+  const honest = (state: SessionState) => ({ ...state, granted: [], rogue: [] })
+  if (event.kind === "cancel" && event.continues) {
+    const plain = m.step(world.state, { kind: "cancel" }, queue, setup.steering)
+    assert.deepEqual(transition.effects, plain.effects, "a cancel that lets the turn go on answers like any cancel")
+    assert.deepEqual(honest(transition.state), honest(plain.state), "a cancel that lets the turn go on answers like any cancel")
+  }
+  if (event.kind === "rogue-start" || event.kind === "rogue-done") {
+    assert.deepEqual(honest(transition.state), honest(world.state), "a turn going on after its cancel changes no other turn")
+    for (const effect of transition.effects) assert.equal(effect.kind, "rogue", "a turn going on after its cancel changes no other turn")
+  }
+  const stops = transition.effects.flatMap((effect) => (effect.kind === "stop-rogue" ? [effect.turn] : []))
+  const gone = world.state.rogue.filter((turn) => !transition.state.rogue.includes(turn))
+  if (event.kind === "close") assert.deepEqual(stops, world.state.rogue, "a close stops every turn going on after its cancel")
+  else assert.deepEqual(stops, [], "only a close stops a turn going on after its cancel")
+  if (event.kind !== "close" && event.kind !== "rogue-done") assert.deepEqual(gone, [], "a turn goes on after its cancel until it is done or the session closes")
+  const newlyGranted = transition.state.granted.filter((turn) => !world.state.granted.includes(turn))
+  for (const turn of newlyGranted) {
+    assert.ok(event.kind === "cancel" && event.continues === true && before === turn && !world.state.cancelled, `turn ${turn} is granted only by the cancel that marks it`)
+  }
   for (const turn of starts) {
     assert.equal(m.currentTurn(transition.state), turn, "a started turn is the current one")
   }
@@ -268,12 +308,15 @@ function advance(m: Machine, world: World, event: SessionEvent, setup: Setup): W
     steers: steerFates(m, world, event, transition),
     asks: askFates(world, event, transition),
     children: childFates(m, world, event, transition),
+    grantedEver: [...world.grantedEver, ...newlyGranted],
   }
 }
 
 function explore(m: Machine, setup: Setup): void {
   const queue = setup.queue
-  let frontier: World[] = [{ state: m.initialSession, settled: {}, cancelMarked: [], steers: {}, asks: {}, children: {} }]
+  let frontier: World[] = [{ state: m.initialSession, settled: {}, cancelMarked: [], steers: {}, asks: {}, children: {}, grantedEver: [] }]
+  let sawRogue = false
+  let sawRogueStopped = false
   const childFatesSeen = new Set<ChildFate>()
   const askFatesSeen = new Set<AskFate>()
   const fates = new Set<SteerFate>()
@@ -298,6 +341,8 @@ function explore(m: Machine, setup: Setup): void {
           sawSettledCancelled = true
         }
         if (queue === "keep" && m.currentTurn(after.state) === 2 && after.settled[1] !== undefined) sawQueuedStart = true
+        if (after.state.rogue.length > 0) sawRogue = true
+        if (event.kind === "close" && world.state.rogue.length > 0) sawRogueStopped = true
         const key = JSON.stringify(after)
         if (seen.has(key)) continue
         seen.add(key)
@@ -309,6 +354,8 @@ function explore(m: Machine, setup: Setup): void {
   }
   assert.ok(explored > 1000, `explored ${explored} states`)
   assert.ok(sawSettledCancelled, "some path settles a turn as cancelled")
+  assert.ok(sawRogue, "some turn goes on after its cancel")
+  assert.ok(sawRogueStopped, "some close stops a turn going on after its cancel")
   for (const fate of ["running", "exited", "reaped", "left"] as const) assert.ok(childFatesSeen.has(fate), `some child is ${fate}`)
   for (const fate of ["open", "answered", "withdrawn"] as const) assert.ok(askFatesSeen.has(fate), `some ask is ${fate}`)
   if (queue === "keep") assert.ok(sawQueuedStart, "some path starts a queued turn")
@@ -439,8 +486,8 @@ const CONTROLS: Array<{ name: string; from: string; to: string; queue: QueuePoli
   },
   {
     name: "a closed session keeps its children",
-    from: "closed: true, queued: [], held: [], children: [] }",
-    to: "closed: true, queued: [], held: [] }",
+    from: "closed: true, queued: [], held: [], children: [], granted",
+    to: "closed: true, queued: [], held: [], granted",
     queue: "refuse",
     rule: /a closed session holds no child|child \d is running exactly while/,
   },
@@ -472,6 +519,48 @@ const CONTROLS: Array<{ name: string; from: string; to: string; queue: QueuePoli
     queue: "cancel-all",
     steering: CLAUDE_STEERING,
     rule: /only an open wait on the person holds steers/,
+  },
+  {
+    name: "a cancel lets the turn go on although it did not say so",
+    from: "granted: event.continues ? [...state.granted, phase.turn] : state.granted",
+    to: "granted: [...state.granted, phase.turn]",
+    queue: "refuse",
+    rule: /goes on after its cancel only when its cancel said so|answers like any cancel|is granted only by the cancel that marks it/,
+  },
+  {
+    name: "a turn goes on after its cancel while it is still current",
+    from: "if (!state.granted.includes(event.turn) || currentTurn(state) === event.turn || state.queued.includes(event.turn))",
+    to: "if (!state.granted.includes(event.turn))",
+    queue: "keep",
+    rule: /goes on after its cancel only once it has settled/,
+  },
+  {
+    name: "a turn goes on after its cancel without a grant",
+    from: "if (!state.granted.includes(event.turn) || currentTurn(state) === event.turn || state.queued.includes(event.turn))",
+    to: "if (currentTurn(state) === event.turn || state.queued.includes(event.turn))",
+    queue: "refuse",
+    rule: /only when its cancel said so|only once it has settled/,
+  },
+  {
+    name: "a close leaves a turn going on after its cancel",
+    from: "const stopped = state.rogue.map(",
+    to: "const stopped = [].map(",
+    queue: "refuse",
+    rule: /a close stops every turn going on after its cancel/,
+  },
+  {
+    name: "a close keeps the turns going on after their cancel",
+    from: "children: [], granted: [], rogue: [] }",
+    to: "children: [], granted: [] }",
+    queue: "refuse",
+    rule: /a closed session lets no turn go on after its cancel|only a turn going on/,
+  },
+  {
+    name: "a later cancel grants a turn already cancelled",
+    from: "return { state: { ...state, queued: kept }, effects: dropped };",
+    to: "return { state: { ...state, queued: kept, granted: event.continues ? [...state.granted, phase.turn] : state.granted }, effects: dropped };",
+    queue: "refuse",
+    rule: /is granted only by the cancel that marks it|answers like any cancel/,
   },
   {
     name: "a stale answer resumes the turn",

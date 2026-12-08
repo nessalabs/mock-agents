@@ -1,6 +1,7 @@
 {
   "capabilities": [
     "agent.modelClient",
-    "agent.apiKeyTurn"
+    "agent.apiKeyTurn",
+    "agent.adversarial"
   ]
 }

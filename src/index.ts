@@ -48,7 +48,8 @@ export {
   type FrameLine,
   type ModelCallLine,
 } from "./eval/control.js"
-export type { AdversarialFaults, CredentialKind, ModelClient, ModelRequest } from "./model/index.js"
+export type { AdversarialFaults, AdversarialBehaviour, ReviewIds, CredentialKind, ModelClient, ModelRequest } from "./model/index.js"
+export { ADVERSARIAL_BEHAVIOURS } from "./model/index.js"
 export { MODEL_CAPABILITIES } from "./model/capabilities.js"
 export {
   fakeProvider,

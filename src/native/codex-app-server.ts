@@ -102,7 +102,7 @@ interface ThreadState {
   subscribed: boolean
 }
 
-class CodexWire implements TurnWire {
+export class CodexWire implements TurnWire {
   private readonly turnIds = new Map<number, string>()
   private readonly startedAt = new Map<number, number>()
   private readonly items = new Map<number, JsonObject[]>()
@@ -322,9 +322,18 @@ class CodexWire implements TurnWire {
     this.notify("serverRequest/resolved", { threadId: this.threadId, requestId: handle })
   }
 
+  released(turn: number): void {
+    const turnId = this.turnId(turn)
+    for (const [id, open] of this.unfinished) {
+      if (open.turn !== turn) continue
+      this.unfinished.delete(id)
+      this.notify("item/completed", { item: open.item, threadId: this.threadId, turnId, completedAtMs: Date.now() })
+    }
+    this.turnIds.delete(turn)
+  }
+
   settled(turn: number, settled: Settled): void {
     const turnId = this.turnId(turn)
-    this.turnIds.delete(turn)
     const items = this.items.get(turn) ?? []
     this.items.delete(turn)
     const started = this.startedAt.get(turn)

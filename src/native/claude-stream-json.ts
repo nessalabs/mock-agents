@@ -71,7 +71,9 @@ class ClaudeWire implements TurnWire {
   private readonly toolUses = new Map<string, { name: string; input: JsonObject }>()
   private readonly lastText = new Map<number, string>()
   private readonly open = new Map<string, number>()
-  private streaming: { message: JsonObject; index: number } | undefined
+  private readonly streams = new Map<number, { message: JsonObject; index: number }>()
+  private readonly over = new Set<number>()
+  private readonly held: Array<() => void> = []
   private readonly replays = new Map<string, JsonObject>()
   private readonly began = new Set<number>()
   postToolUse: string[] = []
@@ -128,57 +130,70 @@ class ClaudeWire implements TurnWire {
     this.frame({ type: "stream_event", event, parent_tool_use_id: null })
   }
 
-  private openMessage(): { message: JsonObject; index: number } {
-    if (!this.streaming) {
+  private openMessage(turn: number): { message: JsonObject; index: number } {
+    let open = this.streams.get(turn)
+    if (!open) {
       const message = this.apiMessage([], null)
       this.event({ type: "message_start", message })
-      this.streaming = { message, index: 0 }
+      open = { message, index: 0 }
+      this.streams.set(turn, open)
     }
-    return this.streaming
+    return open
   }
 
-  private closeMessage(stopReason: "tool_use" | "end_turn" | null): void {
-    if (!this.streaming) return
-    this.streaming = undefined
+  private closeMessage(turn: number, stopReason: "tool_use" | "end_turn" | null): void {
+    if (!this.streams.has(turn)) return
+    this.streams.delete(turn)
     if (stopReason === null) return
     this.event({ type: "message_delta", delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: 5 } })
     this.event({ type: "message_stop" })
   }
 
-  private startBlock(block: JsonObject): number {
-    const open = this.openMessage()
+  private whenQuiet(run: () => void): void {
+    if (this.began.size > 0) this.held.push(run)
+    else run()
+  }
+
+  private startBlock(turn: number, block: JsonObject): number {
+    const open = this.openMessage(turn)
     this.event({ type: "content_block_start", index: open.index, content_block: block })
     return open.index
   }
 
-  private endBlock(block: JsonObject): void {
-    const open = this.openMessage()
+  private endBlock(turn: number, block: JsonObject): void {
+    const open = this.openMessage(turn)
     this.frame({ type: "assistant", message: { ...open.message, content: [block] }, parent_tool_use_id: null })
     this.event({ type: "content_block_stop", index: open.index })
     open.index += 1
   }
 
-  private assistant(content: JsonObject): void {
-    this.startBlock(content)
-    this.endBlock(content)
-    if (content["type"] === "tool_use") this.closeMessage("tool_use")
+  private assistant(turn: number, content: JsonObject): void {
+    this.startBlock(turn, content)
+    this.endBlock(turn, content)
+    if (content["type"] === "tool_use") this.closeMessage(turn, "tool_use")
   }
 
-  private toolUse(id: string, name: string, input: JsonObject): void {
+  private toolUse(turn: number, id: string, name: string, input: JsonObject): void {
     this.toolUses.set(id, { name, input })
-    this.assistant({ type: "tool_use", id, name, input })
+    if (this.over.has(turn)) this.whenQuiet(() => this.assistant(turn, { type: "tool_use", id, name, input }))
+    else this.assistant(turn, { type: "tool_use", id, name, input })
   }
 
   private async toolResult(turn: number, id: string, content: Json, result: Json, isError = false): Promise<void> {
     const use = this.toolUses.get(id)
     this.toolUses.delete(id)
-    this.frame({
+    const frame = {
       type: "user",
       message: { role: "user", content: [{ tool_use_id: id, type: "tool_result", content, ...(isError ? { is_error: true } : {}) }] },
       parent_tool_use_id: null,
       timestamp: new Date().toISOString(),
       tool_use_result: result,
-    })
+    }
+    if (this.over.has(turn)) {
+      this.whenQuiet(() => this.frame(frame))
+      return
+    }
+    this.frame(frame)
     if (!use || isError || this.postToolUse.length === 0) return
     await new Promise((resolve) => setTimeout(resolve, HOOK_AFTER_RESULT_MS))
     if (!this.began.has(turn)) return
@@ -234,20 +249,34 @@ class ClaudeWire implements TurnWire {
   }
 
   messageChunk(turn: number, kind: "text" | "thought", id: string, chunk: string): void {
+    if (this.over.has(turn)) return
     if (!this.open.has(id)) {
       this.open.set(id, turn)
-      this.startBlock(kind === "text" ? { type: "text", text: "" } : { type: "thinking", thinking: "", signature: "" })
+      this.startBlock(turn, kind === "text" ? { type: "text", text: "" } : { type: "thinking", thinking: "", signature: "" })
     }
     this.event({
       type: "content_block_delta",
-      index: this.openMessage().index,
+      index: this.openMessage(turn).index,
       delta: kind === "text" ? { type: "text_delta", text: chunk } : { type: "thinking_delta", thinking: chunk },
     })
   }
 
   messageDone(turn: number, kind: "text" | "thought", id: string, text: string): void {
     this.open.delete(id)
-    this.endBlock(kind === "text" ? { type: "text", text } : { type: "thinking", thinking: text, signature: "mock" })
+    if (this.over.has(turn)) {
+      this.whenQuiet(() => {
+        this.startBlock(turn, kind === "text" ? { type: "text", text: "" } : { type: "thinking", thinking: "", signature: "" })
+        this.event({
+          type: "content_block_delta",
+          index: this.openMessage(turn).index,
+          delta: kind === "text" ? { type: "text_delta", text } : { type: "thinking_delta", thinking: text },
+        })
+        this.endBlock(turn, kind === "text" ? { type: "text", text } : { type: "thinking", thinking: text, signature: "mock" })
+        this.closeMessage(turn, "end_turn")
+      })
+      return
+    }
+    this.endBlock(turn, kind === "text" ? { type: "text", text } : { type: "thinking", thinking: text, signature: "mock" })
     if (kind === "text") this.lastText.set(turn, text)
   }
 
@@ -257,13 +286,13 @@ class ClaudeWire implements TurnWire {
       const fields = object(entry)
       return { content: String(fields["content"] ?? ""), status: String(fields["status"] ?? "pending"), activeForm: String(fields["content"] ?? "") }
     })
-    this.toolUse(id, "TodoWrite", { todos })
+    this.toolUse(turn, id, "TodoWrite", { todos })
     return this.toolResult(turn, id, "Todos have been modified successfully.", { oldTodos: [], newTodos: todos })
   }
 
-  toolStarted(_turn: number, id: string, tool: ToolStep): void {
+  toolStarted(turn: number, id: string, tool: ToolStep): void {
     const name = tool.call ? `mcp__${tool.call.server}__${tool.call.tool}` : `mcp__mock__${tool.title}`
-    this.toolUse(id, name, object(tool.call?.arguments))
+    this.toolUse(turn, id, name, object(tool.call?.arguments))
   }
 
   toolDone(turn: number, id: string, _tool: ToolStep, status: string, output: string | undefined, result: JsonObject | undefined): Promise<void> {
@@ -271,8 +300,8 @@ class ClaudeWire implements TurnWire {
     return this.toolResult(turn, id, content, content, status === "failed")
   }
 
-  commandStarted(_turn: number, id: string, script: string, title: string): void {
-    this.toolUse(id, "Bash", { command: script, description: title })
+  commandStarted(turn: number, id: string, script: string, title: string): void {
+    this.toolUse(turn, id, "Bash", { command: script, description: title })
   }
 
   commandDone(turn: number, id: string, _script: string, result: CommandResult): Promise<void> {
@@ -285,8 +314,8 @@ class ClaudeWire implements TurnWire {
     )
   }
 
-  editing(_turn: number, id: string, path: string, _oldText: string | null, newText: string): void {
-    this.toolUse(id, "Write", { file_path: path, content: newText })
+  editing(turn: number, id: string, path: string, _oldText: string | null, newText: string): void {
+    this.toolUse(turn, id, "Write", { file_path: path, content: newText })
   }
 
   edited(turn: number, id: string, path: string, oldText: string | null, newText: string): Promise<void> {
@@ -308,14 +337,14 @@ class ClaudeWire implements TurnWire {
     return { name: "Bash", input: { command: permission.title, description: permission.title } }
   }
 
-  permitted(_turn: number, id: string, permission: PermissionStep): void {
+  permitted(turn: number, id: string, permission: PermissionStep): void {
     const tool = this.permissionTool(permission)
-    this.toolUse(id, tool.name, tool.input)
+    this.toolUse(turn, id, tool.name, tool.input)
   }
 
-  ask(_turn: number, id: string, permission: PermissionStep): { handle: number; answer: Promise<Answer> } {
+  ask(turn: number, id: string, permission: PermissionStep): { handle: number; answer: Promise<Answer> } {
     const tool = this.permissionTool(permission)
-    this.toolUse(id, tool.name, tool.input)
+    this.toolUse(turn, id, tool.name, tool.input)
     const request = this.request({
       subtype: "can_use_tool",
       tool_name: tool.name,
@@ -358,6 +387,7 @@ class ClaudeWire implements TurnWire {
   private result(turn: number, fields: JsonObject): void {
     const uuid = this.uuids.get(turn)
     this.lastText.delete(turn)
+    this.over.add(turn)
     this.frame({
       type: "result",
       duration_ms: 0,
@@ -374,10 +404,11 @@ class ClaudeWire implements TurnWire {
     this.uuids.delete(turn)
     this.began.delete(turn)
     this.frame({ type: "system", subtype: "session_state_changed", state: "idle" })
+    if (this.began.size === 0) for (const run of this.held.splice(0)) run()
   }
 
   private failure(turn: number, failure: Failure): void {
-    this.closeMessage(null)
+    this.closeMessage(turn, null)
     const shape = FAILURES[failure.kind]
     const text = failure.kind === "fail" ? (failure.said ?? failure.message) : shape.text
     const named = object(failure.rpc?.data)["errorKind"]
@@ -392,6 +423,10 @@ class ClaudeWire implements TurnWire {
       terminal_reason: "api_error",
       ...(shape.status ? { api_error_status: shape.status } : {}),
     })
+  }
+
+  released(turn: number): void {
+    this.over.delete(turn)
   }
 
   settled(turn: number, settled: Settled): void {
@@ -414,12 +449,12 @@ class ClaudeWire implements TurnWire {
           return
         }
         if (settled.reason === "cancelled") {
-          this.closeMessage(null)
+          this.closeMessage(turn, null)
           this.frame({ type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] }, parent_tool_use_id: null })
           this.result(turn, { subtype: "error_during_execution", is_error: true, stop_reason: null, terminal_reason: "aborted_streaming", errors: [] })
           return
         }
-        this.closeMessage("end_turn")
+        this.closeMessage(turn, "end_turn")
         const usage = object(settled.usage as Json | undefined)
         this.result(turn, {
           subtype: "success",
