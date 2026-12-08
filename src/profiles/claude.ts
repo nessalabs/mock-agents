@@ -45,13 +45,13 @@ export const claude: Profile = {
   mcpHandshake: mcpHandshake("claude"),
   mcpCallMeta: (id) => ({ "claudecode/toolUseId": id }),
   accountVariable: "CLAUDE_CONFIG_DIR",
-  requested: (params) => {
-    const options = claudeOptions(params)
-    const model = options["model"]
-    const mode = options["permissionMode"]
+  modelPick: (params, env) => {
+    const pinned = claudeOptions(params)["model"]
+    const custom = env["ANTHROPIC_CUSTOM_MODEL_OPTION"]
+    const asked = env["ANTHROPIC_MODEL"]
     return {
-      ...(typeof model === "string" && model !== "" ? { model } : {}),
-      ...(typeof mode === "string" && mode !== "" ? { mode } : {}),
+      added: [pinned, custom].filter((each): each is string => typeof each === "string" && each !== ""),
+      ...(asked ? { asked } : {}),
     }
   },
   mcpToolKind: "other",

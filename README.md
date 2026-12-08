@@ -210,10 +210,12 @@ fake model. See [docs/native-clis.md](docs/native-clis.md).
 | OpenCode, Kiro | approximate | approximate | `-32000` |
 | Antigravity | approximate (from notes on a 1.5.25 recording) | approximate: config options `model`, `thought_level`, `mode`, tier in `_meta.antigravity.tier` | signed out: `-32000`; limit: `429` (not yet recorded); `auth/status` and `quota/read` answer `-32601` as the real one does |
 
-A Claude `session/new` that names `_meta.claudeCode.options.model` or
-`permissionMode` answers with that model current (added to the picker when it is not listed)
-and that mode current when it is one of Claude's modes. That is what Nessa's
-claude runtime checks after `session/new`.
+A Claude `session/new` picks its model the way claude-agent-acp 0.76.0 with
+Claude Code 2.1.257 does (checked against the real binaries): a model named in
+`_meta.claudeCode.options.model` or `ANTHROPIC_CUSTOM_MODEL_OPTION` is added to
+the picker when it is not listed but is not made current; `ANTHROPIC_MODEL`
+makes a model current when the picker offers it. `permissionMode` in `_meta` is
+ignored, so the mode starts at `default` and a client sets it afterwards.
 
 Recordings live in `recordings/`, cleaned of session ids and local paths.
 

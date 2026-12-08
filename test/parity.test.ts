@@ -570,27 +570,52 @@ test("mock-quokka is installed as a command", () => {
   mkdirSync(folder("unused"), { recursive: true })
 })
 
-test("mock-claude runs the model and permission mode a client names in session/new, as Nessa's claude runtime checks", async () => {
-  const client = new Client("claude", ["--assume-signed-in"], {})
+function modelOf(opened: JsonObject): { current: unknown; choices: unknown[] } {
+  const model = (opened["configOptions"] as JsonObject[]).find((option) => option["id"] === "model")
+  return { current: model?.["currentValue"], choices: (model?.["options"] as JsonObject[]).map((choice) => choice["value"]) }
+}
+
+async function openClaude(env: NodeJS.ProcessEnv, options: JsonObject): Promise<JsonObject> {
+  const client = new Client("claude", ["--assume-signed-in"], env)
   await client.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
   const opened = (await client.call("session/new", {
     cwd: folder("cwd"),
     mcpServers: [],
-    _meta: { claudeCode: { options: { model: "claude-opus-5-5", permissionMode: "acceptEdits" } } },
+    _meta: { claudeCode: { options } },
   })) as JsonObject
-  const options = opened["configOptions"] as JsonObject[]
-  const model = options.find((option) => option["id"] === "model")
-  assert.equal(model?.["currentValue"], "claude-opus-5-5")
-  assert.ok((model?.["options"] as JsonObject[]).some((choice) => choice["value"] === "claude-opus-5-5"))
-  assert.equal(options.find((option) => option["id"] === "mode")?.["currentValue"], "acceptEdits")
-  assert.equal((opened["modes"] as JsonObject)["currentModeId"], "acceptEdits")
-  const bogus = (await client.call("session/new", {
-    cwd: folder("cwd"),
-    mcpServers: [],
-    _meta: { claudeCode: { options: { permissionMode: "bogus" } } },
-  })) as JsonObject
-  assert.equal((bogus["modes"] as JsonObject)["currentModeId"], "default")
-  const plain = (await client.call("session/new", { cwd: folder("cwd"), mcpServers: [] })) as JsonObject
-  assert.equal((plain["configOptions"] as JsonObject[]).find((option) => option["id"] === "model")?.["currentValue"], "default")
   await client.stop()
+  return opened
+}
+
+test("mock-claude picks the session model the way claude-agent-acp 0.76.0 with Claude Code 2.1.257 does", async () => {
+  const pinnedOnly = modelOf(await openClaude({}, { model: "claude-opus-5-5", permissionMode: "acceptEdits" }))
+  assert.equal(pinnedOnly.current, "default")
+  assert.deepEqual(pinnedOnly.choices, ["default", "opus[1m]", "sonnet", "haiku", "claude-opus-5-5"])
+
+  const listedPin = modelOf(await openClaude({}, { model: "sonnet" }))
+  assert.equal(listedPin.current, "default")
+  assert.deepEqual(listedPin.choices, ["default", "opus[1m]", "sonnet", "haiku"])
+
+  const nessa = modelOf(
+    await openClaude(
+      { ANTHROPIC_MODEL: "claude-opus-5-5", ANTHROPIC_CUSTOM_MODEL_OPTION: "claude-opus-5-5" },
+      { model: "claude-opus-5-5" },
+    ),
+  )
+  assert.equal(nessa.current, "claude-opus-5-5")
+  assert.deepEqual(nessa.choices, ["default", "opus[1m]", "sonnet", "haiku", "claude-opus-5-5"])
+
+  assert.equal(modelOf(await openClaude({ ANTHROPIC_MODEL: "sonnet" }, {})).current, "sonnet")
+  assert.equal(modelOf(await openClaude({ ANTHROPIC_MODEL: "claude-unlisted-9" }, {})).current, "default")
+
+  const customOnly = modelOf(await openClaude({ ANTHROPIC_CUSTOM_MODEL_OPTION: "claude-opus-5-5" }, {}))
+  assert.equal(customOnly.current, "default")
+  assert.ok(customOnly.choices.includes("claude-opus-5-5"))
+
+  const moded = await openClaude({}, { permissionMode: "acceptEdits" })
+  assert.equal((moded["modes"] as JsonObject)["currentModeId"], "default")
+  assert.equal(
+    (moded["configOptions"] as JsonObject[]).find((option) => option["id"] === "mode")?.["currentValue"],
+    "default",
+  )
 })

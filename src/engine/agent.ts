@@ -393,12 +393,14 @@ class AcpWire implements TurnWire {
 interface Live {
   readonly session: MockSession
   readonly wire: AcpWire
+  readonly addedModels: readonly string[]
 }
 
-function offersMode(result: JsonObject, mode: string): boolean {
-  const modes = result["modes"]
-  const available = typeof modes === "object" && modes !== null && !Array.isArray(modes) ? modes["availableModes"] : undefined
-  return Array.isArray(available) && available.some((each) => typeof each === "object" && each !== null && !Array.isArray(each) && each["id"] === mode)
+function choiceValues(option: JsonObject): string[] {
+  const choices = option["options"]
+  return Array.isArray(choices)
+    ? choices.flatMap((choice) => (typeof choice === "object" && choice !== null && !Array.isArray(choice) && typeof choice["value"] === "string" ? [choice["value"]] : []))
+    : []
 }
 
 export class MockAgent {
@@ -498,11 +500,11 @@ export class MockAgent {
     const meta = params["_meta"]
     const systemPrompt = typeof meta === "object" && meta !== null && !Array.isArray(meta) ? meta["systemPrompt"] : undefined
     if (typeof systemPrompt === "string") session.systemPrompt = systemPrompt
-    const requested = this.profile.requested?.(params) ?? {}
-    if (requested.model !== undefined) session.config.set("model", requested.model)
-    if (requested.mode !== undefined && offersMode(this.profile.sessionNew(id, cwd), requested.mode)) session.mode = requested.mode
-    const live: Live = { session, wire }
+    const pick = this.profile.modelPick?.(params, this.options.env)
+    const live: Live = { session, wire, addedModels: pick?.added ?? [] }
     this.sessions.set(id, live)
+    const offered = this.modelOption(live)
+    if (pick?.asked !== undefined && offered && choiceValues(offered).includes(pick.asked)) session.config.set("model", pick.asked)
     return live
   }
 
@@ -559,13 +561,24 @@ export class MockAgent {
         if (typeof option !== "object" || option === null || Array.isArray(option)) return option
         const id = String(option["id"] ?? "")
         const value = id === "mode" && session.mode !== null ? session.mode : session.config.get(id)
-        if (value === undefined) return option
-        const choices = option["options"]
-        const listed = id !== "model" || !Array.isArray(choices) || choices.some((choice) => typeof choice === "object" && choice !== null && !Array.isArray(choice) && choice["value"] === value)
-        return listed ? { ...option, currentValue: value } : { ...option, currentValue: value, options: [...choices, { value, name: value }] }
+        const offered = id === "model" ? this.withAddedModels(option, this.sessions.get(session.id)?.addedModels ?? []) : option
+        return value === undefined ? offered : { ...offered, currentValue: value }
       })
     }
     return result
+  }
+
+  private withAddedModels(option: JsonObject, added: readonly string[]): JsonObject {
+    const listed = choiceValues(option)
+    const missing = [...new Set(added)].filter((value) => !listed.includes(value))
+    const choices = option["options"]
+    return missing.length === 0 || !Array.isArray(choices) ? option : { ...option, options: [...choices, ...missing.map((value) => ({ value, name: value }))] }
+  }
+
+  private modelOption(live: Live): JsonObject | undefined {
+    const options = this.profile.sessionNew(live.session.id, live.session.cwd)["configOptions"]
+    const found = Array.isArray(options) ? options.find((option) => typeof option === "object" && option !== null && !Array.isArray(option) && option["id"] === "model") : undefined
+    return typeof found === "object" && found !== null && !Array.isArray(found) ? this.withAddedModels(found, live.addedModels) : undefined
   }
 
   private configuration(session: MockSession): JsonObject {
