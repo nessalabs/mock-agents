@@ -395,6 +395,12 @@ interface Live {
   readonly wire: AcpWire
 }
 
+function offersMode(result: JsonObject, mode: string): boolean {
+  const modes = result["modes"]
+  const available = typeof modes === "object" && modes !== null && !Array.isArray(modes) ? modes["availableModes"] : undefined
+  return Array.isArray(available) && available.some((each) => typeof each === "object" && each !== null && !Array.isArray(each) && each["id"] === mode)
+}
+
 export class MockAgent {
   private readonly sessions = new Map<string, Live>()
   private readonly listing: ModelListing = { listing: null }
@@ -494,7 +500,7 @@ export class MockAgent {
     if (typeof systemPrompt === "string") session.systemPrompt = systemPrompt
     const requested = this.profile.requested?.(params) ?? {}
     if (requested.model !== undefined) session.config.set("model", requested.model)
-    if (requested.mode !== undefined) session.mode = requested.mode
+    if (requested.mode !== undefined && offersMode(this.profile.sessionNew(id, cwd), requested.mode)) session.mode = requested.mode
     const live: Live = { session, wire }
     this.sessions.set(id, live)
     return live
@@ -555,7 +561,7 @@ export class MockAgent {
         const value = id === "mode" && session.mode !== null ? session.mode : session.config.get(id)
         if (value === undefined) return option
         const choices = option["options"]
-        const listed = !Array.isArray(choices) || choices.some((choice) => typeof choice === "object" && choice !== null && !Array.isArray(choice) && choice["value"] === value)
+        const listed = id !== "model" || !Array.isArray(choices) || choices.some((choice) => typeof choice === "object" && choice !== null && !Array.isArray(choice) && choice["value"] === value)
         return listed ? { ...option, currentValue: value } : { ...option, currentValue: value, options: [...choices, { value, name: value }] }
       })
     }

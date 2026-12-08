@@ -211,8 +211,9 @@ fake model. See [docs/native-clis.md](docs/native-clis.md).
 | Antigravity | approximate (from notes on a 1.5.25 recording) | approximate: config options `model`, `thought_level`, `mode`, tier in `_meta.antigravity.tier` | signed out: `-32000`; limit: `429` (not yet recorded); `auth/status` and `quota/read` answer `-32601` as the real one does |
 
 A Claude `session/new` that names `_meta.claudeCode.options.model` or
-`permissionMode` answers with that model and mode current, adding the model to
-the picker when it is not listed, as claude-agent-acp does.
+`permissionMode` answers with that model current (added to the picker when it is not listed)
+and that mode current when it is one of Claude's modes. That is what Nessa's
+claude runtime checks after `session/new`.
 
 Recordings live in `recordings/`, cleaned of session ids and local paths.
 
