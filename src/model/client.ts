@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
-import { appendFileSync, existsSync, readFileSync } from "node:fs"
+import { appendFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Json, JsonObject } from "../engine/jsonrpc.js"
 import { type CallEffect, type CallOutcome, type CallState, type RetryPolicy, startCall, stepCall } from "./attempts.js"
@@ -24,21 +24,16 @@ import {
   textOf,
 } from "./wire.js"
 
+import { ControlFile, type ModelCallLine } from "../eval/control.js"
 import type { Failure, ModelCallRequest, ModelCallResult, ModelPort, TurnOpening } from "../engine/turns.js"
 
 export type { ModelCallRequest, ModelCallResult, TurnOpening }
 
+const recorded = new Map<string, number>()
+
 export type CredentialKind = "apiKeyHelper" | "authCommand" | "none"
 
 
-export interface CallLine {
-  readonly seq: number
-  readonly path: string
-  readonly credential: CredentialKind
-  readonly status: number
-  readonly purpose: Purpose
-  readonly key: string
-}
 
 export type ModelSurface = "acp" | "native"
 
@@ -211,9 +206,10 @@ export class ModelClient implements ModelPort {
 
   private record(purpose: Purpose, path: string, status: number, key: string | null): void {
     if (!this.options.control) return
-    const file = join(this.options.control, "calls.jsonl")
-    const seq = (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).length : 0) + 1
-    const line: CallLine = { seq, path, credential: key === null ? "none" : this.credentialKind, status, purpose, key: fingerprint(key) }
+    const file = join(this.options.control, ControlFile.Calls)
+    const seq = (recorded.get(file) ?? 0) + 1
+    recorded.set(file, seq)
+    const line: ModelCallLine = { seq, process: process.pid, path, credential: key === null ? "none" : this.credentialKind, status, purpose, key: fingerprint(key) }
     appendFileSync(file, JSON.stringify(line) + "\n")
   }
 
@@ -343,7 +339,12 @@ export class ModelClient implements ModelPort {
     this.close()
     this.turns += 1
     const policy = POLICIES[this.agent]
-    if (this.options.role === "background") return this.opening(await this.attempt("background", policy, text, signal, undefined, model))
+    if (this.options.role === "background") {
+      const answered = await this.attempt("background", policy, text, signal, undefined, model)
+      if (answered.outcome.kind === "cancelled") throw new Cancelled()
+      const opening = this.opening(answered)
+      return "usage" in opening ? { ended: { text: textOf(this.launch.api, answered.events) } } : opening
+    }
     if (this.agent === "codex") await this.listModels(signal)
     let main = await this.attempt("turn", policy, text, signal, undefined, model)
     if (main.outcome.kind === "cancelled") throw new Cancelled()

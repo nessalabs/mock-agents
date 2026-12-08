@@ -80,7 +80,8 @@ export function codexHome(env: NodeJS.ProcessEnv): string {
 }
 
 export function codexLaunch(env: NodeJS.ProcessEnv): ModelLaunch | null {
-  const home = codexHome(env)
+  const home = text(env["CODEX_HOME"])
+  if (!home) return null
   const path = join(home, "config.toml")
   if (!existsSync(path)) return null
   let config: ReturnType<typeof parseToml>

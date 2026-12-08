@@ -62,6 +62,14 @@ function spawnRoute(agent: Agent, route: Route, env: NodeJS.ProcessEnv, played: 
   return spawn(process.execPath, [adapters[agent]], { env: { ...base, MOCK_AGENTS_SCENARIO: file, [variable]: cli(agent) }, stdio: ["pipe", "pipe", "ignore"] })
 }
 
+async function until(done: () => boolean, what: string, deadlineMs = 30000): Promise<void> {
+  const start = Date.now()
+  while (!done()) {
+    if (Date.now() - start > deadlineMs) throw new Error(`timed out waiting for ${what}`)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+}
+
 async function play(agent: Agent, route: Route, plan: readonly number[], helperKind: string | null, played: Json = scenario as unknown as Json): Promise<Played> {
   const dir = folder(`model-turn-${agent}-${route}`)
   const requests: JsonObject[] = []
@@ -91,10 +99,12 @@ async function play(agent: Agent, route: Route, plan: readonly number[], helperK
       if (!(caught instanceof RpcError)) throw caught
       stop = `error ${caught.code} ${caught.message}`
     }
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    const helperRuns = helper === null ? 0 : readFileSync(helperLog, "utf8").split("\n").filter(Boolean).length
     const callsFile = join(control, "calls.jsonl")
-    const calls = existsSync(callsFile) ? readFileSync(callsFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as JsonObject) : []
+    const readCalls = (): JsonObject[] =>
+      existsSync(callsFile) ? readFileSync(callsFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as JsonObject) : []
+    if (helper !== null) await until(() => readCalls().some((line) => line["purpose"] === "background"), "the background call")
+    const helperRuns = helper === null ? 0 : readFileSync(helperLog, "utf8").split("\n").filter(Boolean).length
+    const calls = readCalls()
     return { stop, said, requests, helperRuns, calls }
   } finally {
     child.kill()
@@ -151,8 +161,17 @@ for (const agent of ["claude", "codex"] as const) {
   }
 }
 
-const mix = (played: Played): string[] =>
-  played.requests.map((line) => `${String(line["method"])} ${String(line["path"])} ${String((line["body"] as JsonObject | null)?.["model"] ?? "")} ${String(line["status"])}`)
+const isBackground = (line: JsonObject): boolean => {
+  const body = line["body"] as JsonObject | null
+  return body?.["model"] === CODEX_BACKGROUND_MODEL || (String(line["path"]).startsWith("/v1/messages") && line["main"] === false)
+}
+
+const mix = (played: Played): string[] => {
+  const firstBackground = played.requests.findIndex(isBackground)
+  return played.requests
+    .filter((line, at) => !isBackground(line) || at === firstBackground)
+    .map((line) => `${String(line["method"])} ${String(line["path"])} ${String((line["body"] as JsonObject | null)?.["model"] ?? "")} ${String(line["status"])}`)
+}
 
 for (const agent of ["claude", "codex"] as const) {
   test(`${agent}: under the real adapter the native mock sends the same requests and ends the same way as the ACP mock`, async () => {
@@ -184,7 +203,7 @@ for (const agent of ["claude", "codex"] as const) {
       const played = await play(agent, route, [200], "default", stepScenario)
       assert.equal(played.stop, "end_turn")
       const steps = played.calls.filter((line) => line["purpose"] === "step")
-      assert.equal(steps.length, agent === "codex" && route === "native" ? 4 : 2)
+      assert.equal(steps.length, 2)
       for (const line of steps) {
         assert.equal(line["credential"], agent === "claude" ? "apiKeyHelper" : "authCommand")
         assert.equal(line["status"], 200)

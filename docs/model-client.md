@@ -65,20 +65,19 @@ caps near 32 s, so a full Claude ladder takes about three minutes.
 - **A model step's `retries`** bounds the 429 and 5xx retries of that one
   call, as Nessa's scripted scenarios use it; 401 and 403 keep the agent's
   recorded ladder.
-- **`calls.jsonl`** in the control folder gets one line per request:
-  `seq`, path, credential kind (`none` when the helper failed), status,
-  purpose (`turn`, `background`, `models`, `step`, `fallback`) and a short
-  fingerprint of the key, never the key.
-
-- **Where the client is wired.** `launchedModel` in `src/engine/agent.ts` is
-  the one place that decides whether a session has a model endpoint: a
-  credentialed launch gives the session a `ModelClient` and no login is asked
-  for (Codex `account/read` then answers `requiresOpenaiAuth: false`, as the
-  real Codex does with a provider auth command); without one the session falls
-  back to the login file, so a signed-out mock with no credential refuses the
-  turn before anything reaches the provider. The ACP mocks read the Claude
+- **`calls.jsonl`** gets one `ModelCallLine` (`src/eval/control.ts`, described
+  in [eval-seam.md](eval-seam.md#control-folder)) per request; the credential
+  kind is `none` when the helper failed.
+- **Where the client is wired.** The contract (which launch gives a session a
+  model endpoint, when the login check is waived, which model a turn uses) is
+  in [eval-seam.md](eval-seam.md#model-port). The ACP mocks read the Claude
   helper from `session/new` `_meta.claudeCode.options.settings`, the native
-  `mock-claude` from `--settings`, and both Codex mocks from `config.toml`.
+  `mock-claude` from `--settings`, and both Codex mocks from
+  `$CODEX_HOME/config.toml` only: without `CODEX_HOME` the person's own
+  `~/.codex` is never read, so the mock cannot reach a real provider with a
+  real credential. With a credentialed launch Codex `account/read` answers
+  `requiresOpenaiAuth: false`, as the real Codex does with a provider auth
+  command.
 - **ACP mock or native CLI.** Codex's after-the-first-turn background call is
   codex-acp's title turn: an ephemeral thread whose `turn/start` names
   `gpt-5.6-luna`. Under the real adapter the native `mock-codex` therefore makes
@@ -98,17 +97,14 @@ caps near 32 s, so a full Claude ladder takes about three minutes.
   when the next prompt comes first.
 - **One owner for each fact.** Whether a session has a model endpoint:
   `modelEndpoint` (native `mock-codex` decides once per process, so
-  `account/read` and every thread agree). Only a credentialed launch waives the
-  login check; a port injected by a library user does not. Which model a turn
-  uses: the model the session shows (the same value scenario steps read as
-  `configuration.model`), which a launch seeds with its own model
-  (Codex: ACP `session/new` and native `thread/start` both report it, so
-  codex-acp echoes it back in `turn/start`); Claude's picker value `default`
-  means the launch's model, and a native `set_model` is stored the same way.
+  `account/read` and every thread agree). Which model a turn uses: the model
+  the session shows, which a launch seeds with its own model (Codex: ACP
+  `session/new` and native `thread/start` both report it, so codex-acp echoes
+  it back in `turn/start`); a native `set_model` is stored the same way.
   Whether `/models` was listed: one shared promise per process, cleared only
-  when the listing itself fails (its own turn was cancelled), never because a
-  turn waiting on it was cancelled. `calls.jsonl` numbering: the file
-  itself.
+  when the listing itself fails, never because a turn waiting on it was
+  cancelled. `calls.jsonl` names and types: `src/eval/control.ts`; numbering:
+  one counter per process.
 - **A refresh never returns a key the call already sent.** A call remembers the
   newest credential version it was given and asks for one newer than that, so
   a failed helper run followed by a refresh runs the helper again instead of
@@ -119,6 +115,17 @@ caps near 32 s, so a full Claude ladder takes about three minutes.
   recordings cover one failing status per call, and mixed sequences (500s then
   529s) are not recorded. A helper process still running when its turn is
   cancelled is not killed; it ends within its own 30 s timeout.
+
+- **What the mock does not reproduce.** Headers other than the credential
+  ones (`x-codex-*`, `x-stainless-*`, the exact `user-agent` and
+  `originator`), the content of the request (Claude's tool list, Codex's
+  `input` items beyond their count of tools), and how many helper runs a turn
+  takes. `/models` is listed once or twice by the real Codex (the second
+  listing comes from codex-acp and is not always there); the mock lists
+  twice. The length of a failing background ladder is not recorded: the
+  recorder stops the adapter 1.5 s after the turn, so the recordings hold only
+  its first requests, and the mock runs the agent's full ladder for it. A check
+  in Nessa should not rely on any of these.
 
 ## Verification
 
@@ -133,29 +140,36 @@ caps near 32 s, so a full Claude ladder takes about three minutes.
    that refreshes uses a new key and one that does not keeps it; sends stay
    within the ladder; a failed answer ends the call only when its ladder is
    spent; a call finishes once, and a cancelled call sends nothing more.
-   Ten negative controls each remove one guard from the compiled reducers and
+   Eleven negative controls each remove one guard from the compiled reducers and
    must fail the exploration on their own rule.
 2. **Differential test** (`test/model-client.test.ts`). Every recorded case is
-   replayed by the mock against the same loopback provider and compared as a
-   sequence: each request's method, kind (models, main, background), status
-   or cut, and which credential it carried (first, second, ... or none), then
-   the final frame and the text the client sees. Codex is compared with the
-   committed recordings in `recordings/native/codex-0.154.0/credentials/`;
-   Claude Code is run live, since its output is not ours to commit (the three
-   minute ladders only with `MOCK_AGENTS_LONG=1`, for a nightly run). A
-   negative control replays with a helper that never changes its key and must
-   differ. Background calls are compared only as "there was one": the real CLIs
-   start them after the turn's answer and skip them when the next prompt comes
-   first.
+   replayed by the mock against the same loopback provider. The turn's
+   requests must match one for one: method, path, status or cut, which
+   credential (first, second, ... or none), which credential headers were sent
+   (Claude sends `x-api-key` and `Authorization` with the same key, both empty
+   when the helper failed), and the body's model, stream, store, include,
+   reasoning, max tokens, thinking and metadata. `/models` must be listed when
+   the real CLI lists it, at most twice; the recorded background requests must
+   be a prefix of the mock's. Then the final frame and the text the client
+   sees. Codex is compared with the committed recordings in
+   `recordings/native/codex-0.154.0/credentials/`; Claude Code is run live,
+   since its output is not ours to commit. A negative control replays with a
+   helper that never changes its key and must differ. The nightly workflow
+   (`.github/workflows/nightly.yml`) sets `MOCK_AGENTS_LONG=1`, which adds the
+   six three-minute Claude ladders and a live run of the pinned Codex for
+   every case, and `MOCK_AGENTS_REQUIRE_LIVE=1`, which fails, instead of
+   skipping, when Claude Code is missing.
 3. **Through the engine** (`test/model-turn.test.ts`), on all four routes
    (ACP `mock-claude`, `mock-codex`, and the native mocks under the real
    claude-agent-acp and codex-acp): a credentialed launch opens the turn with
    a model call carrying the helper's key; a 401 runs the helper again and the
    retry carries the new key; a refused key fails the turn as the real CLI
    does; no credential and no login means nothing reaches the provider; a
-   model step calls the provider with the launch's credential and
-   `calls.jsonl` names each call without the key. The native route must send
-   the same requests and end the same way as the ACP route. These tests are
+   model step calls the provider with the launch's credential, once on every
+   route, and `calls.jsonl` names each call without the key. The native route
+   must send the same requests (the background call compared by its first
+   request) and end the same way as the ACP route. The tests wait for the
+   background call's line in `calls.jsonl`, not for a fixed time. These tests are
    what `agent.modelClient` and `agent.apiKeyTurn` in
    `capabilities/model.json` stand on.
 4. A recording folder named after a Codex version other than the pinned one

@@ -69,7 +69,7 @@ function claudeHeaders(credential: string | null, ids: Ids, retry: number, backg
     "anthropic-version": ANTHROPIC_VERSION,
     "anthropic-beta": (background ? CLAUDE_BACKGROUND_BETAS : CLAUDE_BETAS).join(","),
     "anthropic-dangerous-direct-browser-access": "true",
-    ...(credential !== null ? { "x-api-key": credential, authorization: `Bearer ${credential}` } : { authorization: "Bearer " }),
+    ...(credential !== null ? { "x-api-key": credential, authorization: `Bearer ${credential}` } : { "x-api-key": "", authorization: "Bearer " }),
   }
 }
 
@@ -119,7 +119,7 @@ function codexBody(model: string, text: string, purpose: Purpose, step?: StepReq
     tools: [],
     tool_choice: "auto",
     parallel_tool_calls: true,
-    reasoning: { effort: purpose === "background" ? "medium" : "low", ...(purpose === "background" ? {} : { summary: "auto" }) },
+    reasoning: { effort: purpose === "background" ? "medium" : "low", ...(purpose === "background" ? {} : { summary: "auto" }), context: "all_turns" },
     store: false,
     stream: true,
     include: ["reasoning.encrypted_content"],

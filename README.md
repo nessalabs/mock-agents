@@ -306,6 +306,9 @@ With `--control <dir>`:
   `{"seq","direction","frame"}`.
 - `next-turn.json`: one turn (`{ "steps": [...] }`) the next prompt plays
   instead of the scenario; the file is removed when it is used.
+- `calls.jsonl`: every model request a credentialed launch made (see
+  [docs/model-client.md](docs/model-client.md)), with a fingerprint of the
+  key, never the key.
 
 The files Nessa's evaluation suite adds to this folder, and the
 `capabilities/` manifests, are in [docs/eval-seam.md](docs/eval-seam.md).

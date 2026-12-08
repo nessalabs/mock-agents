@@ -1,5 +1,5 @@
 import type { Json } from "../engine/jsonrpc.js"
-import type { AdversarialFaults, CredentialKind } from "../model/index.js"
+import type { AdversarialFaults, CallPurpose, CredentialKind } from "../model/index.js"
 
 export const CONTROL_ENV = "MOCK_AGENTS_CONTROL"
 
@@ -32,9 +32,12 @@ export interface FaultsFile {
 
 export interface ModelCallLine {
   readonly seq: number
+  readonly process: number
   readonly path: string
   readonly credential: CredentialKind
   readonly status: number
+  readonly purpose: CallPurpose
+  readonly key: string
 }
 
 export interface FrameLine {

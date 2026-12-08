@@ -102,19 +102,47 @@ function keyOf(request: Request): string | null {
   return request.headers["authorization"] ?? request.headers["x-api-key"] ?? null
 }
 
-function sequence(record: Recording): string[] {
+const COMPARED_BODY = ["model", "stream", "store", "include", "reasoning", "maxTokens", "thinking", "metadata"] as const
+
+function describe(request: Request, keys: Map<string, number>): string {
+  const key = keyOf(request)
+  if (key !== null && !keys.has(key)) keys.set(key, keys.size)
+  const auth = ["x-api-key", "authorization"].filter((name) => Object.hasOwn(request.headers, name))
+  const sameKey = auth.length < 2 || request.headers["x-api-key"] === request.headers["authorization"]
+  const body = request.body ?? {}
+  const fields = Object.fromEntries(COMPARED_BODY.filter((name) => Object.hasOwn(body, name)).map((name) => [name, body[name]]))
+  const tools = typeof body["tools"] === "number" ? (body["tools"] > 0 ? "tools" : "no tools") : ""
+  return `${request.method} ${request.path} ${request.cut ? "cut" : request.status} key:${key === null ? "none" : keys.get(key)} auth:${auth.join("+") || "none"}${sameKey ? "" : " (two keys)"} ${tools} ${JSON.stringify(fields)}`
+}
+
+function isBackground(request: Request): boolean {
+  const body = request.body ?? {}
+  return body["model"] === CODEX_BACKGROUND_MODEL || (Array.isArray(body["messages"]) && body["tools"] === 0)
+}
+
+interface Picture {
+  readonly models: number
+  readonly turn: readonly string[]
+  readonly background: readonly string[]
+}
+
+function picture(record: Recording): Picture {
   const keys = new Map<string, number>()
-  const lines = record.requests.map((request) => {
-    const key = keyOf(request)
-    if (key !== null && !keys.has(key)) keys.set(key, keys.size)
-    const body = request.body ?? {}
-    const background = body["model"] === CODEX_BACKGROUND_MODEL || (Array.isArray(body["messages"]) && body["tools"] === 0)
-    const kind = request.path.endsWith("/models") ? "models" : background ? "background" : "main"
-    return `${request.method} ${kind} ${request.cut ? "cut" : request.status} key:${key === null ? "none" : keys.get(key)}`
-  })
-  const kept = lines.filter((line, at) => !(line.includes(" models ") && lines.slice(0, at).some((earlier) => earlier.includes(" models "))))
-  const backgroundAt = kept.findIndex((line) => line.includes(" background "))
-  return [...kept.filter((line) => !line.includes(" background ")), backgroundAt < 0 ? "no background call" : "background call"]
+  const described = record.requests.map((request) => ({ request, line: describe(request, keys) }))
+  return {
+    models: described.filter(({ request }) => request.path.endsWith("/models")).length,
+    turn: described.filter(({ request }) => !request.path.endsWith("/models") && !isBackground(request)).map(({ line }) => line),
+    background: described.filter(({ request }) => isBackground(request)).map(({ line }) => line),
+  }
+}
+
+function assertSameMix(mock: Recording, real: Recording): void {
+  const [ours, theirs] = [picture(mock), picture(real)]
+  assert.deepEqual(ours.turn, theirs.turn, "the turn's requests")
+  assert.equal(ours.models > 0, theirs.models > 0, "whether /models was listed")
+  assert.ok(ours.models <= 2 && theirs.models <= 2, "/models is listed at most twice")
+  assert.equal(ours.background.length > 0, theirs.background.length > 0, "whether there was a background call")
+  assert.deepEqual(ours.background.slice(0, theirs.background.length), theirs.background, "the recorded background requests are a prefix of the mock's")
 }
 
 function outcome(record: Recording): Json {
@@ -126,6 +154,7 @@ function outcome(record: Recording): Json {
 const SKIPPED_IN_DIFFERENTIAL = new Set(["no-helper"])
 const QUICK_CLAUDE = ["ok", "unauthorized-once", "throttled-once", "overloaded-once", "server-error-once", "three-turns", "helper-fails", "helper-empty", "cut-once"]
 const LONG = process.env["MOCK_AGENTS_LONG"] === "1"
+const REQUIRE_LIVE = process.env["MOCK_AGENTS_REQUIRE_LIVE"] === "1"
 
 test("launch: Claude reads ANTHROPIC_BASE_URL with the session's apiKeyHelper, or the CLI's --settings", () => {
   const env = { ANTHROPIC_BASE_URL: "http://127.0.0.1:9/anthropic/", CLAUDE_CODE_API_KEY_HELPER_TTL_MS: "1000" }
@@ -168,6 +197,11 @@ test("launch: a Codex provider with no auth command is no endpoint, whatever els
   assert.equal(codexLaunch({ CODEX_HOME: home })?.api, "responses", "an absent wire_api is responses")
   writeFileSync(join(home, "config.toml"), 'model_provider = "corp"\n\n[model_providers.corp]\nbase_url = "http://127.0.0.1:9/v1"\nwire_api = "chat"\n\n[model_providers.corp.auth]\ncommand = "helper"\n')
   assert.throws(() => codexLaunch({ CODEX_HOME: home }), /wire_api/)
+  const user = scratch()
+  mkdirSync(join(user, ".codex"))
+  writeFileSync(join(user, ".codex", "config.toml"), 'model_provider = "corp"\n\n[model_providers.corp]\nbase_url = "https://example.invalid/v1"\n\n[model_providers.corp.auth]\ncommand = "helper"\n')
+  assert.equal(codexLaunch({ HOME: user }), null, "without CODEX_HOME the person's own ~/.codex is never read")
+  rmSync(user, { recursive: true, force: true })
   rmSync(home, { recursive: true, force: true })
 })
 
@@ -181,27 +215,37 @@ for (const name of Object.keys(recorder.CASES).filter((name) => !SKIPPED_IN_DIFF
     assert.ok(existsSync(file), `missing recording ${name}`)
     const real = JSON.parse(readFileSync(file, "utf8")) as Recording
     const mock = await replay("codex", recorder.CASES[name]!)
-    assert.deepEqual(sequence(mock), sequence(real))
+    assertSameMix(mock, real)
     assert.deepEqual(outcome(mock), outcome(real))
   })
 
 for (const name of Object.keys(recorder.CASES).filter((name) => !SKIPPED_IN_DIFFERENTIAL.has(name)))
   test(
     `differential (Claude ${name}, live): the mock's requests and final frames match Claude Code`,
-    { skip: !existsSync(claudeBinary) ? "the Agent SDK platform package is missing" : !LONG && !QUICK_CLAUDE.includes(name) ? "long ladder: set MOCK_AGENTS_LONG=1" : false },
+    { skip: !existsSync(claudeBinary) && !REQUIRE_LIVE ? "the Agent SDK platform package is missing" : !LONG && !QUICK_CLAUDE.includes(name) ? "long ladder: set MOCK_AGENTS_LONG=1" : false },
     async () => {
+      assert.ok(existsSync(claudeBinary), `the live run needs Claude Code at ${claudeBinary}`)
       const spec = recorder.CASES[name]!
       const real = JSON.parse(await recorder.recordOne("claude", name, spec)) as Recording
       const mock = await replay("claude", spec)
-      assert.deepEqual(sequence(mock), sequence(real))
+      assertSameMix(mock, real)
       assert.deepEqual(outcome(mock), outcome(real))
     },
   )
 
+for (const name of Object.keys(recorder.CASES).filter((name) => !SKIPPED_IN_DIFFERENTIAL.has(name)))
+  test(`differential (Codex ${name}, live): the mock matches the pinned Codex run now`, { skip: LONG ? false : "live Codex run: set MOCK_AGENTS_LONG=1" }, async () => {
+    const spec = recorder.CASES[name]!
+    const real = JSON.parse(await recorder.recordOne("codex", name, spec)) as Recording
+    const mock = await replay("codex", spec)
+    assertSameMix(mock, real)
+    assert.deepEqual(outcome(mock), outcome(real))
+  })
+
 test("a negative control: a mock that does not refresh on 401 differs from the recording", async () => {
   const real = JSON.parse(readFileSync(join(recorded, "unauthorized-once.json"), "utf8")) as Recording
   const mock = await replay("codex", { main: [401, 200], helper: "fixed" })
-  assert.notDeepEqual(sequence(mock), sequence(real))
+  assert.throws(() => assertSameMix(mock, real), /the turn.s requests/)
 })
 
 test("calls.jsonl names every request, its credential kind and status, never the key", async () => {
@@ -217,6 +261,7 @@ test("calls.jsonl names every request, its credential kind and status, never the
         [3, "/v1/messages?beta=true", "apiKeyHelper", 200, "background"],
       ],
     )
+    assert.ok(lines.every((line) => line["process"] === process.pid), "each line names the process that wrote it")
     assert.notEqual(lines[0]!["key"], lines[1]!["key"], "the retry after a 401 used a new key")
     assert.ok(!readFileSync(join(control, "calls.jsonl"), "utf8").includes("key-"), "no key is written")
   } finally {

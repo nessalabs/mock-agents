@@ -1,4 +1,4 @@
-export type { CredentialKind, ModelCallRequest, ModelCallResult, TurnOpening, CallLine, ClientOptions, ModelListing, ModelSurface } from "./client.js"
+export type { CredentialKind, ModelCallRequest, ModelCallResult, TurnOpening, ClientOptions, ModelListing, ModelSurface } from "./client.js"
 export { ModelClient, createModelClient, fingerprint, BACKOFF_SCALE_ENV, DEFAULT_BACKOFF_SCALE } from "./client.js"
 export type { ModelLaunch, LaunchSource, ModelAgent, WireApi, HelperSpec } from "./launch.js"
 export { modelLaunch, claudeLaunch, codexLaunch, codexHome, claudeArgvSettings, claudeSessionSettings } from "./launch.js"
@@ -11,3 +11,4 @@ export interface ModelRequest {
 
 export type AdversarialFaults = { readonly [behaviour: string]: boolean }
 
+export type { Purpose as CallPurpose } from "./wire.js"
