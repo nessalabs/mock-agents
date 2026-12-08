@@ -48,7 +48,7 @@ function launchEnv(agent: Agent, dir: string, base: string, helper: string | nul
   const auth = helper ? `\n[model_providers.nessa.auth]\ncommand = ${JSON.stringify(helper)}\nargs = ["openai"]\nrefresh_interval_ms = 300000\n` : ""
   writeFileSync(
     join(home, "config.toml"),
-    `model_provider = "nessa"\nweb_search = "disabled"\n\n[model_providers.nessa]\nname = "nessa"\nbase_url = "${base}/v1"\nwire_api = "responses"\nrequires_openai_auth = false\n${auth}`,
+    `model = "gpt-6-custom"\nmodel_provider = "nessa"\nweb_search = "disabled"\n\n[model_providers.nessa]\nname = "nessa"\nbase_url = "${base}/v1"\nwire_api = "responses"\nrequires_openai_auth = false\n${auth}`,
   )
   return { env: { CODEX_HOME: home } }
 }

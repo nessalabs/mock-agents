@@ -160,6 +160,17 @@ test("launch: Codex reads its config.toml provider and auth command, and nothing
   }
 })
 
+test("launch: a Codex provider with no auth command is no endpoint, whatever else its config says", () => {
+  const home = scratch()
+  writeFileSync(join(home, "config.toml"), 'model_provider = "corp"\n\n[model_providers.corp]\nname = "corp"\nbase_url = "http://127.0.0.1:9/v1"\nenv_key = "CORP_KEY"\nwire_api = "chat"\n')
+  assert.equal(codexLaunch({ CODEX_HOME: home, CORP_KEY: "leaked" }), null)
+  writeFileSync(join(home, "config.toml"), 'model_provider = "corp"\n\n[model_providers.corp]\nbase_url = "http://127.0.0.1:9/v1"\n\n[model_providers.corp.auth]\ncommand = "helper"\n')
+  assert.equal(codexLaunch({ CODEX_HOME: home })?.api, "responses", "an absent wire_api is responses")
+  writeFileSync(join(home, "config.toml"), 'model_provider = "corp"\n\n[model_providers.corp]\nbase_url = "http://127.0.0.1:9/v1"\nwire_api = "chat"\n\n[model_providers.corp.auth]\ncommand = "helper"\n')
+  assert.throws(() => codexLaunch({ CODEX_HOME: home }), /wire_api/)
+  rmSync(home, { recursive: true, force: true })
+})
+
 test("Codex recordings match the pinned Codex", () => {
   assert.ok(existsSync(recorded), `recordings for codex ${codexVersion} exist: re-record with node scripts/record-native/credentials.mjs codex`)
 })

@@ -90,22 +90,30 @@ caps near 32 s, so a full Claude ladder takes about three minutes.
   Claude mocks make it.
 
 - **The background call starts when the turn has ended.** The engine calls
-  `ModelPort.ended()` when a turn stops or fails (not when it is cancelled);
-  the client then sends the background call on its own signal, so it never
-  delays or cancels the turn. The next prompt aborts one still running, as the
-  real CLIs skip it when the next prompt comes first.
+  `ModelPort.ended()` when a turn that opened the model stops or fails (not
+  when it is cancelled, and not for a turn that failed before the model was
+  called); the client then sends the background call on its own signal, so it
+  never delays or cancels the turn. The next prompt, or closing the session
+  (`ModelPort.close()`), aborts one still running, as the real CLIs skip it
+  when the next prompt comes first.
 - **One owner for each fact.** Whether a session has a model endpoint:
   `modelEndpoint` (native `mock-codex` decides once per process, so
-  `account/read` and every thread agree). Which model a turn uses: the session's
-  explicit choice (`session/set_config_option`, or Codex `turn/start`'s
-  `model`), otherwise the launch. Whether `/models` was listed: one flag per
-  process, set once a listing was answered. `calls.jsonl` numbering: the file
+  `account/read` and every thread agree). Only a credentialed launch waives the
+  login check; a port injected by a library user does not. Which model a turn
+  uses: the session's model choice, which a launch seeds with its own model
+  (Codex: ACP `session/new` and native `thread/start` both report it, so
+  codex-acp echoes it back in `turn/start`); Claude's picker value `default`
+  means the launch's model, and a native `set_model` is stored the same way.
+  Whether `/models` was listed: one shared promise per process, cleared only
+  when the listing turn was cancelled. `calls.jsonl` numbering: the file
   itself.
 - **A refresh never returns a key the call already sent.** A call remembers the
   newest credential version it was given and asks for one newer than that, so
   a failed helper run followed by a refresh runs the helper again instead of
   handing back the rejected cached key.
-- **Known limits.** One retry count is shared by every status in one call: the
+- **Known limits.** Claude picker aliases other than `default` (`sonnet`,
+  `opus[1m]`) are sent to the provider as they are; the real CLI resolves them
+  to model ids. One retry count is shared by every status in one call: the
   recordings cover one failing status per call, and mixed sequences (500s then
   529s) are not recorded. A helper process still running when its turn is
   cancelled is not killed; it ends within its own 30 s timeout.

@@ -43,7 +43,7 @@ export interface CallLine {
 export type ModelSurface = "acp" | "native"
 
 export interface ModelListing {
-  listed: boolean
+  listing: Promise<void> | null
 }
 
 export interface ClientOptions {
@@ -196,7 +196,7 @@ export class ModelClient implements ModelPort {
     this.scale = Number.isFinite(scale) && scale >= 0 ? scale : DEFAULT_BACKOFF_SCALE
     this.fetcher = options.fetch ?? fetch
     this.runHelper = options.runHelper ?? runHelperCommand
-    this.listing = options.listing ?? { listed: false }
+    this.listing = options.listing ?? { listing: null }
   }
 
   private channel(purpose: Purpose): HelperCache {
@@ -274,7 +274,7 @@ export class ModelClient implements ModelPort {
           feed({ kind: "waited" })
         } else {
           key = effect.credential === null ? null : (values.get(effect.credential) ?? null)
-          request = buildRequest(model === undefined ? this.launch : { ...this.launch, model }, purpose, key, effect.attempt, this.ids, text, step)
+          request = buildRequest(this.launch, purpose, key, effect.attempt, this.ids, text, step, model)
           const answer = await this.exchange(request, signal)
           raw = answer.raw
           this.record(purpose, request.path, answer.status, key)
@@ -340,19 +340,11 @@ export class ModelClient implements ModelPort {
   }
 
   async turn(text: string, signal: AbortSignal, model?: string): Promise<TurnOpening> {
-    this.background?.abort()
-    this.background = null
-    this.owed = null
+    this.close()
     this.turns += 1
     const policy = POLICIES[this.agent]
     if (this.options.role === "background") return this.opening(await this.attempt("background", policy, text, signal, undefined, model))
-    if (this.agent === "codex" && !this.listing.listed) {
-      for (let at = 0; at < 2; at += 1) {
-        const listed = await this.attempt("models", { ...policy, rules: {}, serverErrors: null }, "", signal)
-        if (listed.outcome.kind === "cancelled") throw new Cancelled()
-      }
-      this.listing.listed = true
-    }
+    if (this.agent === "codex") await this.listModels(signal)
     let main = await this.attempt("turn", policy, text, signal, undefined, model)
     if (main.outcome.kind === "cancelled") throw new Cancelled()
     if (this.agent === "claude" && main.outcome.cut) {
@@ -362,6 +354,33 @@ export class ModelClient implements ModelPort {
     }
     if (this.agent === "claude" || (this.turns === 1 && (this.options.surface ?? "acp") === "acp")) this.owed = { text, model }
     return this.opening(main)
+  }
+
+  private async listModels(signal: AbortSignal): Promise<void> {
+    for (;;) {
+      const listing = this.listing.listing ?? (this.listing.listing = this.listTwice(signal))
+      try {
+        await abortable(listing, signal)
+        return
+      } catch (caught) {
+        if (this.listing.listing === listing) this.listing.listing = null
+        if (signal.aborted || !(caught instanceof Cancelled)) throw caught
+      }
+    }
+  }
+
+  private async listTwice(signal: AbortSignal): Promise<void> {
+    const policy = { ...POLICIES[this.agent], rules: {}, serverErrors: null }
+    for (let at = 0; at < 2; at += 1) {
+      const listed = await this.attempt("models", policy, "", signal)
+      if (listed.outcome.kind === "cancelled") throw new Cancelled()
+    }
+  }
+
+  close(): void {
+    this.owed = null
+    this.background?.abort()
+    this.background = null
   }
 
   ended(): void {

@@ -87,12 +87,13 @@ export function codexLaunch(env: NodeJS.ProcessEnv): ModelLaunch | null {
   const id = config["model_provider"]
   if (typeof id !== "string") return null
   const provider = tableAt(config, "model_providers", id)
-  const base = provider?.["base_url"]
-  if (typeof base !== "string" || base === "") return null
-  if (provider?.["wire_api"] !== "responses") throw new Error(`config.toml: model provider ${id} is not wire_api "responses"`)
   const auth = tableAt(config, "model_providers", id, "auth")
   const command = auth?.["command"]
   if (typeof command !== "string" || command === "") return null
+  const base = provider?.["base_url"]
+  if (typeof base !== "string" || base === "") throw new Error(`config.toml: model provider ${id} has an auth command but no base_url`)
+  const wire = provider?.["wire_api"] ?? "responses"
+  if (wire !== "responses") throw new Error(`config.toml: model provider ${id} is not wire_api "responses"`)
   const args = auth?.["args"]
   const refresh = auth?.["refresh_interval_ms"]
   const model = config["model"]

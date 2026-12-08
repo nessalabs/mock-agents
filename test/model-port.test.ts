@@ -1,0 +1,101 @@
+import assert from "node:assert/strict"
+import { PassThrough } from "node:stream"
+import { test } from "node:test"
+import { serve } from "../src/engine/agent.js"
+import { type Json, type JsonObject, Peer, RpcError } from "../src/engine/jsonrpc.js"
+import type { ModelPort, TurnOpening } from "../src/engine/turns.js"
+import { parseScenario } from "../src/fixtures/scenario.js"
+import { profileFor } from "../src/profiles/index.js"
+import { folder } from "./client.js"
+
+class RecordingPort implements ModelPort {
+  readonly log: string[] = []
+  call(): never {
+    throw new Error("not called")
+  }
+  credential(): Promise<string> {
+    return Promise.resolve("k")
+  }
+  turn(text: string, _signal: AbortSignal, model?: string): Promise<TurnOpening> {
+    this.log.push(`turn:${text}:${model ?? "launch"}`)
+    return Promise.resolve({ usage: { inputTokens: 1, outputTokens: 1 } })
+  }
+  ended(): void {
+    this.log.push("ended")
+  }
+  close(): void {
+    this.log.push("close")
+  }
+}
+
+class Agent {
+  readonly toAgent = new PassThrough()
+  readonly fromAgent = new PassThrough()
+  readonly peer = new Peer(this.fromAgent, this.toAgent)
+
+  constructor(scenario: Json, model: ModelPort, signedIn = true) {
+    serve(
+      { profile: profileFor("claude"), scenario: parseScenario(scenario), assumeSignedIn: signedIn, env: { HOME: folder("home"), CLAUDE_CONFIG_DIR: folder("claude") }, exit: () => undefined, model },
+      this.toAgent,
+      this.fromAgent,
+    )
+  }
+
+  async session(): Promise<string> {
+    await this.peer.request("initialize", { protocolVersion: 1, clientCapabilities: {} }).result
+    const opened = (await this.peer.request("session/new", { cwd: folder("cwd"), mcpServers: [] }).result) as JsonObject
+    return String(opened["sessionId"])
+  }
+
+  prompt(sessionId: string, text: string): Promise<Json> {
+    return this.peer.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] }).result
+  }
+}
+
+const scenario = {
+  turns: [
+    { when: "slow", steps: [{ do: "wait-cancel" }] },
+    { when: "hello", steps: [{ do: "text", chunks: ["hi"] }, { do: "end" }] },
+  ],
+}
+
+test("the port hears a turn has ended only for a turn that opened the model and was not cancelled", async () => {
+  const port = new RecordingPort()
+  const agent = new Agent(scenario, port)
+  const id = await agent.session()
+  await agent.prompt(id, "hello")
+  const slow = agent.prompt(id, "slow")
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  agent.peer.notify("session/cancel", { sessionId: id })
+  assert.equal(((await slow) as JsonObject)["stopReason"], "cancelled")
+  await assert.rejects(agent.prompt(id, "unscripted"), RpcError)
+  assert.deepEqual(port.log, ["turn:hello:launch", "ended", "turn:slow:launch"])
+})
+
+test("the turn's model is the session's explicit choice, and the picker's default means the launch's model", async () => {
+  const port = new RecordingPort()
+  const agent = new Agent(scenario, port)
+  const id = await agent.session()
+  await agent.peer.request("session/set_config_option", { sessionId: id, configId: "model", value: "sonnet" }).result
+  await agent.prompt(id, "hello")
+  await agent.peer.request("session/set_config_option", { sessionId: id, configId: "model", value: "default" }).result
+  await agent.prompt(id, "hello")
+  assert.deepEqual(port.log.filter((line) => line.startsWith("turn:")), ["turn:hello:sonnet", "turn:hello:launch"])
+})
+
+test("closing the session closes the port, so no background call outlives it", async () => {
+  const port = new RecordingPort()
+  const agent = new Agent(scenario, port)
+  const id = await agent.session()
+  await agent.prompt(id, "hello")
+  await agent.peer.request("session/close", { sessionId: id }).result
+  assert.deepEqual(port.log, ["turn:hello:launch", "ended", "close"])
+})
+
+test("an injected port is not a credential: a signed-out agent still refuses the turn", async () => {
+  const port = new RecordingPort()
+  const agent = new Agent(scenario, port, false)
+  const id = await agent.session()
+  await assert.rejects(agent.prompt(id, "hello"), (error: RpcError) => /Authentication required/.test(error.message))
+  assert.deepEqual(port.log, [])
+})

@@ -70,11 +70,26 @@ export function launchedModel(
   options: AgentOptions,
   endpoint: ModelEndpoint,
   client: Pick<ClientOptions, "surface" | "listing" | "role"> = {},
-): Pick<TurnHost, "loginFailure"> & { readonly model?: ModelPort } {
-  if (!endpoint) return { loginFailure: () => context.loginFailure() }
+): Pick<TurnHost, "loginFailure"> & { readonly model?: ModelPort; readonly launchModel?: string } {
+  const login = { loginFailure: () => context.loginFailure() }
+  if (!endpoint) return login
+  if ("port" in endpoint) return { ...login, model: endpoint.port }
   const control = options.control !== undefined ? { control: options.control } : {}
-  const model = "port" in endpoint ? endpoint.port : new ModelClient(endpoint.launch, { ...control, ...client })
-  return { model, loginFailure: () => undefined }
+  return { model: new ModelClient(endpoint.launch, { ...control, ...client }), loginFailure: () => undefined, launchModel: endpoint.launch.model }
+}
+
+export function modelHost(launched: ReturnType<typeof launchedModel>): Pick<TurnHost, "loginFailure"> & Partial<Pick<TurnHost, "model">> {
+  return { loginFailure: launched.loginFailure, ...(launched.model ? { model: launched.model } : {}) }
+}
+
+function offersDefaultModel(view: JsonObject): boolean {
+  const options = view["configOptions"]
+  if (!Array.isArray(options)) return false
+  return options.some((option) => {
+    if (typeof option !== "object" || option === null || Array.isArray(option) || option["id"] !== "model") return false
+    const values = option["options"]
+    return Array.isArray(values) && values.some((value) => typeof value === "object" && value !== null && !Array.isArray(value) && value["value"] === "default")
+  })
 }
 
 export function questionParams(step: QuestionStep, sessionId: string): JsonObject {
@@ -382,7 +397,7 @@ interface Live {
 
 export class MockAgent {
   private readonly sessions = new Map<string, Live>()
-  private readonly listing: ModelListing = { listed: false }
+  private readonly listing: ModelListing = { listing: null }
   private readonly context: AgentContext
   private takesQuestions = false
 
@@ -465,7 +480,7 @@ export class MockAgent {
       fullAccess: (session) => this.profile.fullAccessMode !== null && session.mode === this.profile.fullAccessMode,
       exit: (code) => this.exit(code),
       ...hostOptions(this.profile, this.options),
-      ...launched,
+      ...modelHost(launched),
       configuration: (session) => this.configuration(session),
     }
     const servers = mcpServers(params["mcpServers"] ?? [])
@@ -473,6 +488,7 @@ export class MockAgent {
     if (fixtureServer && !servers.some(server => server.name === fixtureServer.name)) servers.push(fixtureServer)
     const session = new MockSession(id, cwd, servers, host, wire)
     session.opening = opening
+    if (launched.launchModel !== undefined && !offersDefaultModel(this.profile.sessionNew(id, cwd))) session.config.set("model", launched.launchModel)
     const meta = params["_meta"]
     const systemPrompt = typeof meta === "object" && meta !== null && !Array.isArray(meta) ? meta["systemPrompt"] : undefined
     if (typeof systemPrompt === "string") session.systemPrompt = systemPrompt
@@ -485,7 +501,7 @@ export class MockAgent {
     if (this.context.switched(ControlFile.SessionNew)) throw new RpcError(AUTH_REQUIRED.code, AUTH_REQUIRED.message)
     const id = randomUUID()
     const launched = launchedModel(this.context, this.options, modelEndpoint(this.options, { sessionParams: params }), { listing: this.listing })
-    if (this.profile.sessionNewNeedsLogin && !launched.model) this.requireLogin()
+    if (this.profile.sessionNewNeedsLogin && launched.launchModel === undefined) this.requireLogin()
     const live = this.open(id, params, "session/new", launched)
     const result = this.profile.sessionNew(id, live.session.cwd)
     const modes = result["modes"]

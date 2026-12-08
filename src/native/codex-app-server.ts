@@ -4,7 +4,7 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { type ModelListing, codexHome } from "../model/index.js"
-import { AgentContext, type AgentOptions, type ModelEndpoint, hostOptions, launchedModel, modelEndpoint } from "../engine/agent.js"
+import { AgentContext, type AgentOptions, type ModelEndpoint, hostOptions, launchedModel, modelHost, modelEndpoint } from "../engine/agent.js"
 import { type Json, type JsonObject, Peer, RpcError } from "../engine/jsonrpc.js"
 import { unifiedDiff } from "../engine/diff.js"
 import { type McpServer } from "../engine/mcp.js"
@@ -393,7 +393,7 @@ export class CodexAppServer {
   private readonly threads = new Map<string, ThreadState>()
   private readonly home: string
   private readonly defaultModel: string
-  private readonly listing: ModelListing = { listed: false }
+  private readonly listing: ModelListing = { listing: null }
   private readonly endpoint: ModelEndpoint
 
   constructor(
@@ -405,7 +405,8 @@ export class CodexAppServer {
     this.home = codexHome(options.env)
     const models = this.recording.result("model/list")["data"]
     const listed = Array.isArray(models) ? models.map(object) : []
-    this.defaultModel = String((listed.find((model) => model["isDefault"] === true) ?? listed[0] ?? {})["id"] ?? "gpt-6-astra")
+    const launched = this.endpoint && "launch" in this.endpoint ? this.endpoint.launch.model : undefined
+    this.defaultModel = launched ?? String((listed.find((model) => model["isDefault"] === true) ?? listed[0] ?? {})["id"] ?? "gpt-6-astra")
     const handle = (method: string, run: (params: JsonObject) => Promise<Json> | Json): void => peer.handle(method, run)
     handle("initialize", () => this.recording.result("initialize"))
     handle("account/read", () => this.account())
@@ -445,7 +446,7 @@ export class CodexAppServer {
   }
 
   private account(): Json {
-    if (this.endpoint) return { account: null, requiresOpenaiAuth: false }
+    if (this.endpoint && "launch" in this.endpoint) return { account: null, requiresOpenaiAuth: false }
     const login = this.context.login()
     if (login.kind === "signed-in" || login.kind === "expired") {
       const account =
@@ -472,7 +473,7 @@ export class CodexAppServer {
         fullAccess: () => this.threads.get(id)?.fullAccess ?? false,
         exit: (code) => this.exit(code),
         ...hostOptions(this.options.profile, this.options),
-        ...launched,
+        ...modelHost(launched),
       }
       const session = new MockSession(id, cwd, serversFrom(object(params["config"])), host, wire)
       this.threads.set(id, { id, session, wire, fullAccess: false, subscribed: false })

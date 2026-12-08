@@ -68,6 +68,7 @@ export interface ModelPort {
   credential(signal: AbortSignal): Promise<string>
   turn?(text: string, signal: AbortSignal, model?: string): Promise<TurnOpening>
   ended?(): void
+  close?(): void
 }
 
 export type TurnOpening =
@@ -247,6 +248,7 @@ export class MockSession {
   opening: Opened["opening"] = "session/new"
   systemPrompt = ""
   readonly config = new Map<string, string>()
+  private readonly modelTurns = new Set<number>()
   readonly mcp: McpClients
   private readonly prompts = new Map<number, Pending>()
   private readonly aborts = new Map<number, AbortController>()
@@ -295,6 +297,7 @@ export class MockSession {
 
   async close(): Promise<void> {
     this.dispatch({ kind: "close" })
+    this.host.model?.close?.()
     await this.mcp.stop()
   }
 
@@ -381,11 +384,12 @@ export class MockSession {
 
   private chosenModel(): string | undefined {
     const model = this.config.get("model")
-    return model === undefined || model === "" ? undefined : model
+    return model === undefined || model === "" || model === "default" ? undefined : model
   }
 
   private settle(turn: number, outcome: Outcome): void {
-    if (outcome.kind === "failed" || (outcome.kind === "stopped" && outcome.reason !== "cancelled")) this.host.model?.ended?.()
+    const opened = this.modelTurns.delete(turn)
+    if (opened && (outcome.kind === "failed" || (outcome.kind === "stopped" && outcome.reason !== "cancelled"))) this.host.model?.ended?.()
     const usage = this.usages.get(turn)
     const failure = this.failures.get(turn)
     this.prompts.delete(turn)
@@ -452,7 +456,9 @@ export class MockSession {
       if (login) throw new TurnFailure(login)
       const context: TurnContext = { saved: await this.facts(pending, steps, signal), lastMessage: undefined, usage: [] }
       if (signal.aborted) throw new TurnCancelled()
-      const opening = await this.host.model?.turn?.(pending.text, signal, this.chosenModel())
+      const opened = this.host.model?.turn?.(pending.text, signal, this.chosenModel())
+      if (opened) this.modelTurns.add(turn)
+      const opening = await opened
       if (signal.aborted) throw new TurnCancelled()
       if (opening && "failure" in opening) throw new TurnFailure(opening.failure)
       if (opening && "ended" in opening) {

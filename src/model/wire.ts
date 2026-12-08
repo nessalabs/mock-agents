@@ -136,10 +136,11 @@ export function buildRequest(
   ids: Ids,
   text: string,
   step?: StepRequest,
+  model?: string,
 ): WireRequest {
   if (launch.api === "anthropic") {
     const path = purpose === "step" ? "/v1/messages" : "/v1/messages?beta=true"
-    const body = claudeBody(step?.model ?? launch.model, text, purpose, step)
+    const body = claudeBody(step?.model ?? model ?? launch.model, text, purpose, step)
     return {
       method: "POST",
       url: launch.baseUrl + path,
@@ -153,8 +154,8 @@ export function buildRequest(
     const path = `/models?client_version=${CODEX_VERSION}`
     return { method: "GET", url: launch.baseUrl + path, path, headers: codexHeaders(credential, ids, "*/*"), stream: false }
   }
-  const model = step?.model ?? (purpose === "background" ? CODEX_BACKGROUND_MODEL : launch.model)
-  const body = codexBody(model, text, purpose, step)
+  const chosen = step?.model ?? model ?? (purpose === "background" ? CODEX_BACKGROUND_MODEL : launch.model)
+  const body = codexBody(chosen, text, purpose, step)
   return {
     method: "POST",
     url: launch.baseUrl + "/responses",
