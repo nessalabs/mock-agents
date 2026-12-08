@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process"
+import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { closeSync, openSync, readSync } from "node:fs"
 import { fileURLToPath } from "node:url"
@@ -32,14 +32,19 @@ function lookup(saved: Saved, name: string, path: string): Json | undefined {
   return value
 }
 
+function found(saved: Saved, name: string, path: string): Json {
+  const value = lookup(saved, name, path)
+  if (value === undefined) throw new Error(`nothing is saved at \${${name}${path}}`)
+  return value
+}
+
 export function filled(value: Json, saved: Saved): Json {
   if (typeof value === "string") {
     const whole = WHOLE.exec(value)
-    if (whole) return lookup(saved, whole[1] as string, whole[2] as string) ?? value
-    return value.replace(ANY, (all, name: string, path: string) => {
-      const found = lookup(saved, name, path)
-      if (found === undefined) return all
-      return typeof found === "string" ? found : JSON.stringify(found)
+    if (whole) return found(saved, whole[1] as string, whole[2] as string)
+    return value.replace(ANY, (_all, name: string, path: string) => {
+      const value = found(saved, name, path)
+      return typeof value === "string" ? value : JSON.stringify(value)
     })
   }
   if (Array.isArray(value)) return value.map((each) => filled(each, saved))
@@ -107,21 +112,28 @@ export function fingerprint(secret: string | undefined): string {
   return secret ? createHash("sha256").update(secret).digest("hex").slice(0, 16) : "none"
 }
 
-export function credentialFacts(env: NodeJS.ProcessEnv): JsonObject {
-  const filledIn = spawnSync("git", ["credential", "fill"], {
-    input: "protocol=https\nhost=github.com\n\n",
-    env: {
-      ...env,
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_ASKPASS: "",
-      SSH_ASKPASS: "",
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-    },
-    encoding: "utf8",
-    timeout: 10_000,
+export async function credentialFacts(env: NodeJS.ProcessEnv, cwd: string, signal: AbortSignal): Promise<JsonObject> {
+  const password = await new Promise<string | undefined>((resolve) => {
+    const child = spawn("git", ["credential", "fill"], {
+      cwd,
+      env: {
+        ...env,
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_ASKPASS: "",
+        SSH_ASKPASS: "",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+      },
+      stdio: ["pipe", "pipe", "ignore"],
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+    })
+    let stdout = ""
+    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()))
+    child.on("error", () => resolve(undefined))
+    child.on("close", (code) => resolve(code === 0 ? /^password=(.*)$/m.exec(stdout)?.[1] : undefined))
+    child.stdin.on("error", () => undefined)
+    child.stdin.end("protocol=https\nhost=github.com\n\n")
   })
-  const password = filledIn.status === 0 ? /^password=(.*)$/m.exec(filledIn.stdout ?? "")?.[1] : undefined
   return { githubToken: fingerprint(env["GH_TOKEN"]), gitPassword: fingerprint(password) }
 }
 

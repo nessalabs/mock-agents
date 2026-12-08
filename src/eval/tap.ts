@@ -32,6 +32,7 @@ function faultsOf(value: unknown): FaultsFile {
 
 export class ControlTap implements Tap {
   private seq = 0
+  private unwritable = false
   private waiting = 0
   private chain: Promise<void> = Promise.resolve()
   private read: { readonly mtimeMs: number; readonly faults: FaultsFile } = { mtimeMs: -1, faults: {} }
@@ -64,8 +65,14 @@ export class ControlTap implements Tap {
   }
 
   private record(direction: FrameLine["direction"], frame: JsonObject): void {
+    if (this.unwritable) return
     const line: FrameLine = { seq: ++this.seq, direction, frame: frame as Json }
-    appendFileSync(join(this.control, ControlFile.Frames), `${JSON.stringify(line)}\n`)
+    try {
+      appendFileSync(join(this.control, ControlFile.Frames), `${JSON.stringify(line)}\n`)
+    } catch (caught) {
+      this.unwritable = true
+      process.stderr.write(`mock-agents: stopped writing ${ControlFile.Frames}: ${caught instanceof Error ? caught.message : String(caught)}\n`)
+    }
   }
 
   received(message: JsonObject): boolean {
@@ -96,6 +103,9 @@ export class ControlTap implements Tap {
       .then(() => {
         this.waiting -= 1
         deliver()
+      })
+      .catch((caught: unknown) => {
+        process.stderr.write(`mock-agents: a delayed frame was not sent: ${caught instanceof Error ? caught.message : String(caught)}\n`)
       })
   }
 }

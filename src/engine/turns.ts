@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, relative } from "node:path"
-import { spawn, type ChildProcess } from "node:child_process"
+import { spawn, spawnSync, type ChildProcess } from "node:child_process"
 import type { Step } from "../fixtures/scenario.js"
 import type { Json, JsonObject } from "./jsonrpc.js"
 import type { Handshake, McpServer } from "./mcp.js"
@@ -30,6 +30,7 @@ export interface Failure {
   readonly kind: FailureKind
   readonly rpc?: { code: number; data?: Json }
   readonly message: string
+  readonly said?: string
 }
 
 
@@ -65,8 +66,13 @@ export interface ModelCallResult {
 export interface ModelPort {
   call(request: ModelCallRequest, signal: AbortSignal): Promise<ModelCallResult>
   credential(signal: AbortSignal): Promise<string>
-  turn?(text: string, signal: AbortSignal): Promise<{ readonly usage?: JsonObject } | { readonly failure: Failure }>
+  turn?(text: string, signal: AbortSignal): Promise<TurnOpening>
 }
+
+export type TurnOpening =
+  | { readonly usage?: JsonObject }
+  | { readonly failure: Failure }
+  | { readonly ended: { readonly text: string } }
 
 export interface Request<T> {
   readonly handle: number
@@ -184,6 +190,14 @@ function inside(cwd: string, path: string): string {
   return full
 }
 
+function writable(cwd: string, path: string): string {
+  const full = inside(cwd, path)
+  mkdirSync(dirname(full), { recursive: true })
+  inside(realpathSync(cwd), realpathSync(dirname(full)))
+  if (lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink() === true) throw new Error(`${path} is a link`)
+  return full
+}
+
 function textOfContent(result: JsonObject): string | undefined {
   const content = result["content"]
   if (!Array.isArray(content)) return undefined
@@ -239,7 +253,6 @@ export class MockSession {
   private incoming: Pending | undefined
   private readonly steers = new Map<number, string>()
   private readonly children = new Map<number, ChildProcess>()
-  private spawning: { readonly script: string; readonly started: (child: ChildProcess) => void } | undefined
 
   constructor(
     readonly id: string,
@@ -342,28 +355,16 @@ export class MockSession {
         }
         return
       }
-      case "spawned": {
-        const spawning = this.spawning
-        this.spawning = undefined
-        if (!spawning) return
-        const child = spawn("/bin/sh", ["-c", spawning.script], { cwd: this.cwd, stdio: "ignore" })
-        child.unref()
-        child.on("error", () => undefined)
-        child.on("exit", () => {
-          this.children.delete(effect.child)
-          this.dispatch({ kind: "exited", child: effect.child })
-        })
-        this.children.set(effect.child, child)
-        spawning.started(child)
+      case "spawned":
         return
-      }
       case "reap": {
         const child = this.children.get(effect.child)
         this.children.delete(effect.child)
-        if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+        if (child?.pid !== undefined && child.exitCode === null && child.signalCode === null) killTree(child.pid)
         return
       }
       case "leave":
+      case "gone":
         this.children.get(effect.child)?.removeAllListeners("exit")
         this.children.delete(effect.child)
         return
@@ -415,14 +416,14 @@ export class MockSession {
     this.guard(turn)
   }
 
-  private facts(pending: Pending, steps: readonly Step[]): Saved {
+  private async facts(pending: Pending, steps: readonly Step[], signal: AbortSignal): Promise<Saved> {
     const env = this.host.env ?? process.env
     const said = steps as unknown as Json
     return {
       prompt: promptFacts(pending.text, pending.blocks, said),
       configuration: this.host.configuration?.(this) ?? { model: this.config.get("model") ?? "", mode: this.mode ?? "" },
       session: sessionFactsOf(this, this.host.accountVariable, env),
-      ...(mentions(said, "credentials") ? { credentials: credentialFacts(env) } : {}),
+      ...(mentions(said, "credentials") ? { credentials: await credentialFacts(env, this.cwd, signal) } : {}),
     }
   }
 
@@ -435,11 +436,20 @@ export class MockSession {
       this.guard(turn)
       const login = this.host.loginFailure()
       if (login) throw new TurnFailure(login)
-      const context: TurnContext = { saved: this.facts(pending, steps), lastMessage: undefined, usage: [] }
+      const context: TurnContext = { saved: await this.facts(pending, steps, signal), lastMessage: undefined, usage: [] }
+      if (signal.aborted) throw new TurnCancelled()
       const opening = await this.host.model?.turn?.(pending.text, signal)
       if (signal.aborted) throw new TurnCancelled()
       if (opening && "failure" in opening) throw new TurnFailure(opening.failure)
-      if (opening?.usage) context.usage.push(opening.usage)
+      if (opening && "ended" in opening) {
+        this.guard(turn)
+        const id = randomUUID()
+        this.wire.messageChunk(turn, "text", id, opening.ended.text)
+        this.wire.messageDone(turn, "text", id, opening.ended.text)
+        this.dispatch({ kind: "finish", turn, reason: "end_turn" })
+        return
+      }
+      if (opening && "usage" in opening && opening.usage) context.usage.push(opening.usage)
       this.guard(turn)
       const ended = (await this.runSteps(turn, steps, signal, context)) ?? "end_turn"
       if (ended === "end_turn" && !this.usages.has(turn)) {
@@ -516,9 +526,7 @@ export class MockSession {
           break
         }
         case "write": {
-          const path = inside(this.cwd, current.path)
-          mkdirSync(dirname(path), { recursive: true })
-          writeFileSync(path, asText(filled(current.text, context.saved)))
+          writeFileSync(writable(this.cwd, current.path), asText(filled(current.text, context.saved)))
           break
         }
         case "run":
@@ -639,8 +647,8 @@ export class MockSession {
     if (current.save) saved[current.save] = results.map((result) => (result ? structured(result) : null))
   }
 
-  private deadline(ms: number): { readonly expired: Promise<"expired">; clear(): void } {
-    if (this.host.holdsAsks) return { expired: new Promise<"expired">(() => undefined), clear: () => undefined }
+  private deadline(ms: number, held: boolean): { readonly expired: Promise<"expired">; clear(): void } {
+    if (held) return { expired: new Promise<"expired">(() => undefined), clear: () => undefined }
     let timer: NodeJS.Timeout | undefined
     const expired = new Promise<"expired">((resolve) => (timer = setTimeout(() => resolve("expired"), ms)))
     return { expired, clear: () => clearTimeout(timer) }
@@ -659,13 +667,19 @@ export class MockSession {
     const ask = phase.ask
     let cancel: () => void = () => undefined
     const withdrawn = new Promise<"cancelled">((resolve) => (cancel = () => resolve("cancelled")))
-    const request = open()
+    let request: Request<T>
+    try {
+      request = open()
+    } catch (caught) {
+      this.dispatch({ kind: "answer", turn, ask })
+      throw new TurnFailure({ kind: "fail", message: `the request could not be sent: ${caught instanceof Error ? caught.message : String(caught)}` })
+    }
     this.asks.set(ask, { handle: request.handle, cancel })
-    const deadline = waits === "client" ? this.timer(deadlineMs) : this.deadline(deadlineMs)
+    const deadline = this.deadline(deadlineMs, waits === "person" && this.host.holdsAsks === true)
     const answer = await Promise.race([
       request.answer.then(
         (value): { readonly value: T } => ({ value }),
-        (): "cancelled" => "cancelled",
+        (caught: unknown): { readonly refused: string } => ({ refused: caught instanceof Error ? caught.message : String(caught) }),
       ),
       withdrawn,
       deadline.expired,
@@ -679,13 +693,12 @@ export class MockSession {
     }
     this.asks.delete(ask)
     this.dispatch({ kind: "answer", turn, ask })
-    return answer === "cancelled" ? "cancelled" : answer.value
-  }
-
-  private timer(ms: number): { readonly expired: Promise<"expired">; clear(): void } {
-    let timer: NodeJS.Timeout | undefined
-    const expired = new Promise<"expired">((resolve) => (timer = setTimeout(() => resolve("expired"), ms)))
-    return { expired, clear: () => clearTimeout(timer) }
+    if (answer === "cancelled") return "cancelled"
+    if ("refused" in answer) {
+      if (!mayEmit(this.state, turn)) throw new TurnCancelled()
+      throw new TurnFailure({ kind: "fail", message: `the client answered with an error: ${answer.refused}` })
+    }
+    return answer.value
   }
 
   private async permission(turn: number, current: PermissionStep, signal: AbortSignal): Promise<readonly Step[]> {
@@ -783,28 +796,39 @@ export class MockSession {
         message: bad.cut ? `the model's ${bad.status} answer was cut off` : `the model answered ${bad.status}`,
       })
     }
-    if (current.say) {
+    const said = current.say ? results.flatMap((result) => (result.text ? [result.text] : [])) : []
+    if (said.length > 0) {
       const id = randomUUID()
-      context.lastMessage = id
-      const said = results.flatMap((result) => (result.text ? [result.text] : []))
       for (const chunk of said) {
         this.guard(turn)
         this.wire.messageChunk(turn, "text", id, chunk)
       }
-      if (said.length > 0) this.wire.messageDone(turn, "text", id, said.join(""))
+      this.guard(turn)
+      this.wire.messageDone(turn, "text", id, said.join(""))
+      context.lastMessage = id
     }
   }
 
   private async background(turn: number, current: Extract<Step, { do: "run" }>, signal: AbortSignal, saved: Saved): Promise<void> {
-    let started: ChildProcess | undefined
-    this.spawning = { script: current.script, started: (child) => (started = child) }
-    this.dispatch({ kind: "spawn", turn, outlives: current.outlives === true })
-    this.spawning = undefined
-    if (!started) throw new TurnCancelled()
+    const spawned = this.dispatch({ kind: "spawn", turn, outlives: current.outlives === true }).find((effect) => effect.kind === "spawned")
+    if (spawned?.kind !== "spawned") throw new TurnCancelled()
+    const held = spawned.child
+    const child = spawn("/bin/sh", ["-c", current.script], { cwd: this.cwd, stdio: "ignore" })
+    child.unref()
+    this.children.set(held, child)
+    child.once("exit", () => this.dispatch({ kind: "exited", child: held }))
+    const failed = await new Promise<Error | undefined>((resolve) => {
+      child.once("spawn", () => resolve(undefined))
+      child.once("error", resolve)
+    })
+    if (failed) {
+      this.dispatch({ kind: "exited", child: held })
+      throw new TurnFailure({ kind: "fail", message: `the background command did not start: ${failed.message}` })
+    }
+    this.guard(turn)
     const id = `call_${randomUUID()}`
     this.wire.commandStarted(turn, id, current.script, current.title ?? current.script)
-    if (current.save) saved[current.save] = { pid: started.pid ?? null }
-    this.guard(turn)
+    if (current.save) saved[current.save] = { pid: child.pid ?? null }
     await this.finished(turn, this.wire.commandDone(turn, id, current.script, { code: 0, stdout: "Running in the background.", stderr: "" }), signal)
   }
 
@@ -821,6 +845,37 @@ export class MockSession {
 
 function sessionFactsOf(session: MockSession, accountVariable: string | undefined, env: NodeJS.ProcessEnv): JsonObject {
   return sessionFacts({ id: session.id, opening: session.opening, cwd: session.cwd, systemPrompt: session.systemPrompt }, accountVariable, env)
+}
+
+function descendants(root: number): number[] {
+  const listed = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8", timeout: 5_000 })
+  if (listed.status !== 0) return []
+  const parents = new Map<number, number[]>()
+  for (const line of listed.stdout.split("\n")) {
+    const [pid, ppid] = line.trim().split(/\s+/).map(Number)
+    if (pid === undefined || ppid === undefined || !Number.isInteger(pid) || !Number.isInteger(ppid)) continue
+    parents.set(ppid, [...(parents.get(ppid) ?? []), pid])
+  }
+  const found: number[] = []
+  const queue = [root]
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    for (const pid of parents.get(next) ?? []) {
+      if (found.includes(pid)) continue
+      found.push(pid)
+      queue.push(pid)
+    }
+  }
+  return found
+}
+
+function killTree(root: number): void {
+  for (const pid of [root, ...descendants(root)]) {
+    try {
+      process.kill(pid, "SIGKILL")
+    } catch {
+      continue
+    }
+  }
 }
 
 export function runCommand(script: string, cwd: string, signal: AbortSignal): Promise<CommandResult> {

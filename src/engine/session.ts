@@ -14,8 +14,7 @@ export interface Child {
  * `asking`: while a review is open, codex-acp injects at once; claude-agent-acp
  * answers injected but holds the message until the review is answered, and a
  * cancel meanwhile does not drop it: it runs as a turn of its own after the
- * cancelled one. Only a wait on the person holds a message; a wait on the
- * client (`session/accept`) never does.
+ * cancelled one.
  */
 export interface SteeringPolicy {
   readonly idle: "prompt-required" | "start-turn"
@@ -79,6 +78,7 @@ export type Effect =
   | { readonly kind: "spawned"; readonly turn: number; readonly child: number }
   | { readonly kind: "reap"; readonly child: number }
   | { readonly kind: "leave"; readonly child: number }
+  | { readonly kind: "gone"; readonly child: number }
 
 export interface Transition {
   readonly state: SessionState
@@ -232,7 +232,10 @@ export function step(
     }
     case "exited": {
       if (!state.children.some((child) => child.id === event.child)) return { state, effects: [] }
-      return { state: { ...state, children: state.children.filter((child) => child.id !== event.child) }, effects: [] }
+      return {
+        state: { ...state, children: state.children.filter((child) => child.id !== event.child) },
+        effects: [{ kind: "gone", child: event.child }],
+      }
     }
     case "await-cancel": {
       if (phase.kind !== "running" || phase.turn !== event.turn) return { state, effects: [] }

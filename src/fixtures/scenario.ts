@@ -248,6 +248,7 @@ function checkSteps(steps: unknown, where: string, branch: boolean): void {
     }
     if (kind === "write" && !isRelative(step["path"])) throw new Error(`${at}: a write's path is relative, inside the session folder`)
     if ("keepErrors" in step && !("save" in step)) throw new Error(`${at}: "keepErrors" needs "save"`)
+    if (kind === "tool" && "save" in step && !("call" in step)) throw new Error(`${at}: "save" needs "call"`)
     if ("outlives" in step && !("background" in step)) throw new Error(`${at}: "outlives" needs "background"`)
     if (kind === "permission") {
       for (const answer of ["allow", "deny", "cancelled"]) {

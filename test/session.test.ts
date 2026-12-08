@@ -191,13 +191,20 @@ function childFates(m: Machine, world: World, event: SessionEvent, transition: T
       assert.equal(child.outlives, true, `child ${effect.child} is left behind only when it outlives its parent`)
       children[effect.child] = { ...child, fate: "left" }
     }
+    if (effect.kind === "gone") {
+      const child = children[effect.child]
+      assert.equal(event.kind, "exited", "only an exit lets a child go")
+      assert.ok(child?.fate === "running", `child ${effect.child} is let go only while running`)
+      children[effect.child] = { ...child, fate: "exited" }
+    }
   }
   if (event.kind === "spawn" && !transition.effects.some((effect) => effect.kind === "spawned")) {
     assert.deepEqual(transition.state, world.state, "a refused spawn changes nothing")
   }
   if (event.kind === "exited") {
-    const child = children[event.child]
-    if (child?.fate === "running") children[event.child] = { ...child, fate: "exited" }
+    const child = world.children[event.child]
+    if (child?.fate === "running") assert.equal(children[event.child]?.fate, "exited", `the exit of held child ${event.child} lets it go`)
+    else assert.deepEqual(transition.state, world.state, "an exit of a child not held changes nothing")
   }
   return children
 }
@@ -443,6 +450,13 @@ const CONTROLS: Array<{ name: string; from: string; to: string; queue: QueuePoli
     to: "if (currentTurn(state) !== event.turn)",
     queue: "refuse",
     rule: /is started only by a turn that may still act/,
+  },
+  {
+    name: "an exit of a held child does not let it go",
+    from: 'effects: [{ kind: "gone", child: event.child }],',
+    to: "effects: [],",
+    queue: "refuse",
+    rule: /the exit of held child \d lets it go/,
   },
   {
     name: "an expired ask is not withdrawn",

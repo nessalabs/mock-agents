@@ -69,3 +69,10 @@ optional `turn` at the start of each turn of a credentialed session. The
 port is `AgentOptions.model`; `src/model/` (E2b) implements it from the
 credential the launch gave and sets it, and without it a `model` or
 `credential` step fails the turn as having no model endpoint.
+
+`turn` answers one of three ways: `{ usage }` plays the scenario and adds
+that usage to the turn's; `{ failure }` fails the prompt, and a failure's
+`said` text is sent as an agent message first (in place of the agent's own
+text for that kind); `{ ended: { text } }` sends `text` as one agent
+message and ends the turn `end_turn` with no usage, skipping the scenario,
+as Codex does when its model call finally fails.

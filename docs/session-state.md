@@ -35,7 +35,8 @@ stateDiagram-v2
 | Asking | answer or expire for another turn or ask | same | none: a stale answer is dropped |
 | any, turn may still send updates | spawn(turn, outlives) | same, the child held | spawned(child) |
 | any, turn may not send updates | spawn(turn, outlives) | same | none: a cancelled or settled turn starts nothing |
-| any | exited(child) | the child let go | none |
+| any, child held | exited(child) | the child let go | gone(child) |
+| any, child not held | exited(child) | same | none |
 | Running | cancel | Running, cancelled | abort(turn): a waiting step, such as an MCP call, stops now |
 | Asking | cancel | Running, cancelled | withdraw(ask), resume, abort(turn) |
 | AwaitingCancel | cancel | next queued turn or Idle | abort(turn), settle(turn, cancelled) |
@@ -56,13 +57,18 @@ only the open ask's own answer resumes the turn. They differ in two ways:
 - A wait on the person has a deadline unless the agent was started with
   `--holds-asks` (a permission 120 s, a question 300 s); a wait on the client
   always has one (10 s). A deadline is `expire`: the ask is withdrawn, the
-  turn resumes and then fails, never as cancelled.
+  turn resumes and then fails, never as cancelled. Steers it held are
+  injected into the resumed turn before it fails, as after an answer, while
+  a cancel instead starts each held steer as a turn of its own.
 
 ## Children
 
 A `run` step with `background` starts a child process the session holds. A
 turn that may no longer send updates starts none. A child that exits on its
-own is let go. When the session closes, which includes the agent's input
+own, or never started, is let go (`gone`). The reducer decides every
+child's fate; the agent only keeps the process for the id `spawned` gave
+and drops it on `reap`, `leave` or `gone`. Reaping kills the child and
+every process under it. When the session closes, which includes the agent's input
 closing, each child it still holds is reaped (killed), except one started
 with `outlives`, which is left running in the agent's process group so a
 check can see whether the host stops the whole group.
@@ -153,6 +159,7 @@ and must make that exploration fail:
 | a cancelled turn starts a child | a child is started only by a turn that may still act |
 | an expired ask is not withdrawn | an expired ask is withdrawn |
 | a wait on the client holds steers | only an open wait on the person holds steers |
+| an exit of a held child does not let it go | the exit of a held child lets it go |
 
 `test/steering.test.ts` drives both mocks over the wire: a steer joins a
 running turn, an idle steer (promptRequired, or a detached Codex turn), a

@@ -238,14 +238,14 @@ and is refused.
 | `text` | `agent_message_chunk` per chunk, one message id; `delayMs` waits between chunks, not before the first; `continues: true` keeps the message id of the text before it |
 | `thought` | `agent_thought_chunk` per chunk |
 | `plan` | a `plan` update with `entries` |
-| `tool` | a tool call, `in_progress`, then `completed` (or `status`); with `call: { server, tool, arguments }` it really calls that MCP server from the session's `mcpServers` (stdio, streamable `http` or legacy `sse`); `save` keeps the result's `structuredContent` (or the JSON object its first text block holds), and an error result then fails the turn unless `keepErrors: true`; `times` (2 to 32) makes the same call that many times at once, saves every result in order and never fails the turn |
+| `tool` | a tool call, `in_progress`, then `completed` (or `status`); with `call: { server, tool, arguments }` it really calls that MCP server from the session's `mcpServers` (stdio, streamable `http` or legacy `sse`); `save` keeps the result's `structuredContent` (or the JSON object its first text block holds), and an error result then fails the turn unless `keepErrors: true`; `save` needs `call`; `times` (2 to 32) makes the same call that many times at once, saves every result in order and never fails the turn |
 | `permission` | announces a call and sends `session/request_permission`; runs `allow`, `deny` or `cancelled` steps by the answer; asks nothing in the agent's full-access mode |
-| `question` | sends ACP's form elicitation (`elicitation/create`), one field per `fields` entry (`key`, `prompt`, `options` of `value` and `label`), and keeps the answer under `save`; fails the turn when the client did not offer `elicitation.form` |
+| `question` | sends ACP's form elicitation (`elicitation/create`), one field per `fields` entry (`key`, `prompt`, `options` of `value` and `label`), and keeps the answer (`action`, and `content` when accepted; a `decline` or `cancel` is kept like any answer) under `save`; fails the turn when the client did not offer `elicitation.form` or answers with an error, as a permission request answered with an error does |
 | `write` | writes `text` to the relative `path` in the session folder, sending nothing |
 | `model` | calls the model the launch gave the agent (`calls`, `parallel`, `stream`, `retries`, `tools`, `text`, `model`), says the answers with `say`, keeps them with `save`; a refused answer fails the turn unless `keepErrors`; their usage is the prompt result's. Fails when the launch gave no model |
 | `credential` | runs the launch's credential helper and keeps what it printed under `save` |
 | `edit` | writes `newText` to `path` inside the session folder and reports a diff |
-| `run` | runs `script` with `/bin/sh` in the session folder as an `execute` tool call; with `background: true` it starts it and goes on (`save` keeps its `pid`), and reaps it when the session closes, unless `outlives: true` leaves it running in the agent's process group |
+| `run` | runs `script` with `/bin/sh` in the session folder as an `execute` tool call; with `background: true` it starts it and goes on (`save` keeps its `pid`; a script that cannot start fails the turn), and when the session closes kills it and every process it started, unless `outlives: true` leaves it running in the agent's process group. A crash leaves both kinds to whoever kills the agent's group |
 | `pause` | waits `ms`, or stops at a cancel |
 | `wait-cancel` | waits for `session/cancel` |
 | `fail` | fails the prompt with `-32603` and `message` |
@@ -260,8 +260,10 @@ Text, tool arguments, writes and model text may name a value as
 `files`), `session` (`id`, `opening`, `cwd`, `systemPrompt`, `accountFolder`,
 `signIns`, `signInTails`), `configuration` (`model`, `mode`) and
 `credentials` (`githubToken`, `gitPassword`, as fingerprints, never the
-secret). A whole-string reference keeps the value's type; a `tool`'s whole
-`arguments` may be one. A `run` script takes none.
+secret; the helper runs in the session folder). A `credential` step keeps
+the secret itself, so a step that names it sends it. A whole-string
+reference keeps the value's type; a `tool`'s whole `arguments` may be one.
+A `run` script takes none. A reference to nothing saved fails the turn.
 
 Permission branches are keyed by meaning (`allow`, `deny`, `cancelled`),
 never by an option id, so one scenario runs against every agent.

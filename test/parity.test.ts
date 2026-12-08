@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
 import { pathToFileURL } from "node:url"
@@ -186,6 +186,14 @@ test("a question is a form elicitation the client answers, refused when the clie
   const plainId = await open(plain, cwd)
   await assert.rejects(plain.prompt(plainId, "ask"), (error: RpcError) => /does not take questions/.test(error.message))
   await plain.stop()
+
+  const erring = new Client("claude", ["--scenario", scenario, "--assume-signed-in"], {})
+  erring.peer.handle("elicitation/create", () => {
+    throw new RpcError(-32601, "no forms here")
+  })
+  const erringId = await open(erring, cwd, {}, { elicitation: { form: {} } })
+  await assert.rejects(erring.prompt(erringId, "ask"), (error: RpcError) => /the client answered with an error: no forms here/.test(error.message))
+  await erring.stop()
 })
 
 test("an unanswered permission fails its turn at the deadline, unless the agent holds asks", async () => {
@@ -257,13 +265,22 @@ function alive(pid: number): boolean {
   }
 }
 
-test("a background child is reaped when the agent stops, and one that outlives its parent is left running", async () => {
+async function pidIn(file: string): Promise<number> {
+  const deadline = Date.now() + 5000
+  while (!existsSync(file) || readFileSync(file, "utf8").trim() === "") {
+    if (Date.now() > deadline) throw new Error(`${file} was never written`)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  return Number(readFileSync(file, "utf8").trim())
+}
+
+test("a background child and everything it started are killed when the agent stops, and one that outlives its parent is left running", async () => {
   const cwd = folder("cwd")
   const scenario = scenarioFile({
     turns: [
       {
         steps: [
-          { do: "run", script: "exec sleep 30", background: true, save: "owned" },
+          { do: "run", script: "sleep 30 & echo $! > owned.pid; wait", background: true, save: "owned" },
           { do: "run", script: "exec sleep 30", background: true, outlives: true, save: "stray" },
           { do: "text", chunks: ["${owned.pid} ${stray.pid}"] },
         ],
@@ -274,13 +291,39 @@ test("a background child is reaped when the agent stops, and one that outlives i
   const id = await open(client, cwd)
   await client.prompt(id, "go")
   const [owned, stray] = (said(client).at(-1) ?? "").split(" ").map(Number)
-  assert.ok(owned && stray && alive(owned) && alive(stray))
+  const grandchild = await pidIn(join(cwd, "owned.pid"))
+  assert.ok(owned && stray && alive(owned) && alive(stray) && alive(grandchild))
   await client.stop()
   const deadline = Date.now() + 5000
-  while (alive(owned) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20))
-  assert.equal(alive(owned), false, "the agent reaps the child it owns")
+  while ((alive(owned) || alive(grandchild)) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(alive(owned), false, "the agent kills the child it owns")
+  assert.equal(alive(grandchild), false, "and what that child started")
   assert.equal(alive(stray), true, "the child that outlives its parent is still running")
   process.kill(stray, "SIGKILL")
+})
+
+test("a background command that cannot start fails its turn", async () => {
+  const cwd = folder("cwd")
+  const scenario = scenarioFile({
+    turns: [{ steps: [{ do: "run", script: "rm -rf \"$PWD\"" }, { do: "run", script: "sleep 30", background: true }] }],
+  })
+  const client = new Client("claude", ["--scenario", scenario, "--assume-signed-in"], {})
+  const id = await open(client, cwd)
+  await assert.rejects(client.prompt(id, "go"), (error: RpcError) => /the background command did not start/.test(error.message))
+  await client.stop()
+})
+
+test("a write refuses a path that leads out of the session folder through a link", async () => {
+  const cwd = folder("cwd")
+  const outside = folder("outside")
+  const scenario = scenarioFile({
+    turns: [{ steps: [{ do: "run", script: `ln -s '${outside}' away` }, { do: "write", path: "away/x.txt", text: "no" }] }],
+  })
+  const client = new Client("claude", ["--scenario", scenario, "--assume-signed-in"], {})
+  const id = await open(client, cwd)
+  await assert.rejects(client.prompt(id, "go"), (error: RpcError) => /outside the session folder/.test(error.message))
+  assert.equal(existsSync(join(outside, "x.txt")), false)
+  await client.stop()
 })
 
 test("refusal files may name the agent, and mode-elsewhere moves Kiro to a third agent", async () => {
@@ -389,6 +432,34 @@ test("a model step calls the launch's model, says and saves the answers, and fol
   await assert.rejects(none.prompt(noneId, "x"), (error: RpcError) => /no model endpoint in its launch/.test(error.message))
 })
 
+test("a reference to nothing saved fails the turn", async () => {
+  const agent = new InProcess({ turns: [{ steps: [{ do: "text", chunks: ["${anwser.action}"] }] }] })
+  const id = await agent.session()
+  await assert.rejects(agent.prompt(id, "x"), (error: RpcError) => /nothing is saved at \$\{anwser\.action\}/.test(error.message))
+  assert.deepEqual(agent.said(), [])
+})
+
+test("a model turn may end the turn with text, or fail it saying its own text", async () => {
+  const opening = (answer: Awaited<ReturnType<NonNullable<ModelPort["turn"]>>>): ModelPort => ({
+    call: () => Promise.reject(new Error("not called")),
+    credential: () => Promise.resolve(""),
+    turn: () => Promise.resolve(answer),
+  })
+  const steps = { turns: [{ steps: [{ do: "text", chunks: ["scenario"] }] }] }
+  const ended = new InProcess(steps, opening({ ended: { text: "unexpected status 401 Unauthorized" } }))
+  const endedId = await ended.session()
+  assert.deepEqual(await ended.prompt(endedId, "x"), { stopReason: "end_turn" })
+  assert.deepEqual(ended.said(), ["unexpected status 401 Unauthorized"])
+
+  const failed = new InProcess(
+    steps,
+    opening({ failure: { kind: "fail", message: "Internal error: Failed to authenticate", rpc: { code: -32603, data: { errorKind: "authentication_failed" } }, said: "Failed to authenticate" } }),
+  )
+  const failedId = await failed.session()
+  await assert.rejects(failed.prompt(failedId, "x"), (error: RpcError) => error.code === -32603 && /Failed to authenticate/.test(error.message))
+  assert.deepEqual(failed.said(), ["Failed to authenticate"])
+})
+
 test("the control folder records every frame, delays them in order, and hangs or crashes the agent on request", async () => {
   const cwd = folder("cwd")
   const control = folder("control")
@@ -405,6 +476,11 @@ test("the control folder records every frame, delays them in order, and hangs or
   assert.deepEqual(frames.map((frame) => frame["seq"]), frames.map((_, at) => at + 1))
   assert.ok(frames.some((frame) => frame["direction"] === "received" && (frame["frame"] as JsonObject)["method"] === "session/prompt"))
   assert.ok(frames.some((frame) => frame["direction"] === "sent" && JSON.stringify(frame["frame"]).includes('"stopReason"')))
+
+  rmSync(join(control, "frames.jsonl"))
+  mkdirSync(join(control, "frames.jsonl"))
+  await client.prompt(id, "go")
+  assert.deepEqual(said(client).slice(-4), ["a", "b", "c", "d"], "a frames log that cannot be written stops the log, not the agent")
 
   writeFileSync(join(control, "faults.json"), JSON.stringify({ hang: true }))
   const hung = await Promise.race([client.prompt(id, "go").then(() => "answered"), new Promise((resolve) => setTimeout(() => resolve("hung"), 300))])
@@ -425,6 +501,7 @@ test("a scenario refuses what it cannot run", () => {
     [{ turns: [{ steps: [{ do: "run", script: "echo ${prompt.text}" }] }] }, /"script" has the wrong type/],
     [{ turns: [{ steps: [{ do: "write", path: "../x", text: "" }] }] }, /relative, inside the session folder/],
     [{ turns: [{ steps: [{ do: "tool", title: "x", times: 1 }] }] }, /"times" has the wrong type/],
+    [{ turns: [{ steps: [{ do: "tool", title: "x", save: "y" }] }] }, /"save" needs "call"/],
     [{ turns: [{ steps: [{ do: "model", calls: 33 }] }] }, /"calls" has the wrong type/],
     [{ turns: [{ steps: [{ do: "question", message: "q", fields: [] }] }] }, /"fields" has the wrong type/],
   ]
