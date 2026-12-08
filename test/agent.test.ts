@@ -311,6 +311,21 @@ test("a queued turn starts only after the earlier prompt's answer is on the wire
   await wire.stop()
 })
 
+test("mock codex offers each model the real Codex runs", async () => {
+  const client = new Client("codex", ["--assume-signed-in"], {})
+  try {
+    await client.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
+    const opened = (await client.call("session/new", { cwd: folder("cwd"), mcpServers: [] })) as JsonObject
+    const model = (opened["configOptions"] as JsonObject[]).find((option) => option["id"] === "model") as JsonObject
+    assert.deepEqual(
+      (model["options"] as JsonObject[]).map((option) => option["value"]),
+      ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"],
+    )
+  } finally {
+    await client.stop()
+  }
+})
+
 test("config choices stay set across calls and show again on resume", async () => {
   const client = new Client("codex", ["--assume-signed-in"], {})
   const sessionId = await client.start(folder("cwd"))

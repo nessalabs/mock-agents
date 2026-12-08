@@ -5,6 +5,8 @@ import { type Profile, clone, mcpHandshake, recording, resultOf } from "./profil
 
 const frames = recording("codex-acp-1.12.0.handshake.json")
 
+export const CODEX_MODELS = ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"] as const
+
 const MODES = [
   { id: "read-only", name: "Ask for approval", description: "Always ask to edit external files and use the internet", _meta: { kind: "standard" } },
   { id: "agent", name: "Approve for me", description: "Only ask for actions detected as potentially unsafe", _meta: { kind: "auto_review" } },
@@ -50,10 +52,7 @@ export const codex: Profile = {
         category: "model",
         type: "select",
         currentValue: "gpt-5.6-terra",
-        options: [
-          { value: "gpt-5.6-terra", name: "gpt-5.6-terra" },
-          { value: "gpt-5.6-luna", name: "gpt-5.6-luna" },
-        ],
+        options: CODEX_MODELS.map((value) => ({ value, name: value })),
       },
       {
         id: "reasoning_effort",
