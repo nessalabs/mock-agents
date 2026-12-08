@@ -3,6 +3,20 @@ import { type Json, type JsonObject, Peer, RpcError } from "./jsonrpc.js"
 
 const STOP_GRACE_MS = 1000
 const PROTOCOL_VERSION = "2025-06-18"
+
+export interface Handshake {
+  readonly asks: string
+  readonly accepts: readonly string[] | "any"
+}
+
+const DEFAULT_HANDSHAKE: Handshake = { asks: PROTOCOL_VERSION, accepts: "any" }
+
+function agreed(server: string, handshake: Handshake, answer: Json): void {
+  const version = typeof answer === "object" && answer !== null && !Array.isArray(answer) ? answer["protocolVersion"] : undefined
+  if (handshake.accepts !== "any" && (typeof version !== "string" || !handshake.accepts.includes(version))) {
+    throw new RpcError(-32603, `MCP server ${server}: Server's protocol version is not supported: ${String(version)}`)
+  }
+}
 const CLIENT_INFO = { name: "mock-agents", version: "0.1.0" }
 
 export type McpServer =
@@ -84,13 +98,19 @@ class StdioConnection implements Connection {
   constructor(
     private readonly child: ChildProcess,
     private readonly peer: Peer,
+    name: string,
+    handshake: Handshake,
   ) {
     this.ready = this.peer
-      .request("initialize", { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: CLIENT_INFO })
-      .result.then(() => this.peer.notify("notifications/initialized", {}))
+      .request("initialize", { protocolVersion: handshake.asks, capabilities: {}, clientInfo: CLIENT_INFO })
+      .result.then((answer) => {
+        agreed(name, handshake, answer)
+        this.peer.notify("notifications/initialized", {})
+      })
+    this.ready.catch(() => undefined)
   }
 
-  static start(server: Extract<McpServer, { transport: "stdio" }>): StdioConnection {
+  static start(server: Extract<McpServer, { transport: "stdio" }>, handshake: Handshake): StdioConnection {
     const child = spawn(server.command, [...server.args], {
       env: { ...process.env, ...server.env },
       stdio: ["pipe", "pipe", "inherit"],
@@ -100,7 +120,7 @@ class StdioConnection implements Connection {
     child.stdin.on("error", () => child.kill())
     child.on("error", () => peer.close())
     child.on("exit", () => peer.close())
-    return new StdioConnection(child, peer)
+    return new StdioConnection(child, peer, server.name, handshake)
   }
 
   async call(tool: string, args: JsonObject, signal: AbortSignal, options?: CallOptions): Promise<JsonObject> {
@@ -191,9 +211,19 @@ class HttpConnection implements Connection {
   private nextId = 1
   private readonly ready: Promise<void>
   private readonly stopped = new AbortController()
+  private version: string
 
-  constructor(private readonly server: RemoteServer) {
-    this.ready = this.request("initialize", { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: CLIENT_INFO }, this.stopped.signal)
+  constructor(
+    private readonly server: RemoteServer,
+    handshake: Handshake,
+  ) {
+    this.version = handshake.asks
+    this.ready = this.request("initialize", { protocolVersion: handshake.asks, capabilities: {}, clientInfo: CLIENT_INFO }, this.stopped.signal)
+      .then((answer) => {
+        agreed(server.name, handshake, answer)
+        const version = typeof answer === "object" && answer !== null && !Array.isArray(answer) ? answer["protocolVersion"] : undefined
+        if (typeof version === "string") this.version = version
+      })
       .then(() => this.post({ jsonrpc: "2.0", method: "notifications/initialized" }, this.stopped.signal))
       .then((response) => response.body?.cancel())
     this.ready.catch(() => undefined)
@@ -204,7 +234,7 @@ class HttpConnection implements Connection {
       ...this.server.headers,
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
-      "mcp-protocol-version": PROTOCOL_VERSION,
+      "mcp-protocol-version": this.version,
     }
     if (this.session !== undefined) headers["mcp-session-id"] = this.session
     return headers
@@ -282,7 +312,10 @@ class SseConnection implements Connection {
   private nextId = 1
   private failure: RpcError | undefined
 
-  constructor(private readonly server: RemoteServer) {
+  constructor(
+    private readonly server: RemoteServer,
+    handshake: Handshake,
+  ) {
     this.endpoint = new Promise<string>((resolve, reject) => {
       this.listen(resolve).catch((error: unknown) => {
         const failure = new RpcError(-32603, `MCP server ${server.name} stream closed: ${String(error)}`)
@@ -293,7 +326,8 @@ class SseConnection implements Connection {
       })
     })
     this.endpoint.catch(() => undefined)
-    this.ready = this.request("initialize", { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: CLIENT_INFO }, this.stopped.signal)
+    this.ready = this.request("initialize", { protocolVersion: handshake.asks, capabilities: {}, clientInfo: CLIENT_INFO }, this.stopped.signal)
+      .then((answer) => agreed(server.name, handshake, answer))
       .then(() => this.send({ jsonrpc: "2.0", method: "notifications/initialized" }))
     this.ready.catch(() => undefined)
   }
@@ -365,7 +399,10 @@ class SseConnection implements Connection {
 export class McpClients {
   private readonly connections = new Map<string, Connection>()
 
-  constructor(private readonly servers: readonly McpServer[]) {}
+  constructor(
+    private readonly servers: readonly McpServer[],
+    private readonly handshake: Handshake = DEFAULT_HANDSHAKE,
+  ) {}
 
   private connection(name: string): Connection {
     const existing = this.connections.get(name)
@@ -374,10 +411,10 @@ export class McpClients {
     if (!server) throw new RpcError(-32602, `the session has no MCP server named "${name}"`)
     const connection =
       server.transport === "stdio"
-        ? StdioConnection.start(server)
+        ? StdioConnection.start(server, this.handshake)
         : server.transport === "http"
-          ? new HttpConnection(server)
-          : new SseConnection(server)
+          ? new HttpConnection(server, this.handshake)
+          : new SseConnection(server, this.handshake)
     this.connections.set(name, connection)
     return connection
   }

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
-import { AgentContext, type AgentOptions } from "../engine/agent.js"
+import { AgentContext, type AgentOptions, hostOptions } from "../engine/agent.js"
 import { hunk } from "../engine/diff.js"
 import type { Json, JsonObject } from "../engine/jsonrpc.js"
 import type { McpServer } from "../engine/mcp.js"
@@ -459,6 +459,7 @@ export function serveClaudeStreamJson(options: AgentOptions, argv: readonly stri
     loginFailure: () => context.loginFailure(),
     fullAccess: () => wire.permissionMode === "bypassPermissions",
     exit: (code) => options.exit(code),
+    ...hostOptions(options.profile, options),
   }
   const session = new MockSession(args.sessionId, cwd, args.mcpServers, host, wire)
   let started = false

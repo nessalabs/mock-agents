@@ -32,7 +32,7 @@ function usage(profile: Profile): string {
           ? "auth status|login|logout"
           : ""
   return [
-    `usage: ${profile.command} acp [--scenario <file>] [--control <dir>] [--assume-signed-in]`,
+    `usage: ${profile.command} acp [--scenario <file>] [--control <dir>] [--assume-signed-in] [--holds-asks] [--accept-before-pause] [--deadline-ms <ms>]`,
     ...(login ? [`       ${profile.command} ${login} [--account <name>] [--expires-in <seconds>] [--limited] [--api-key]`] : []),
     ...(profile.agent === "antigravity" ? [`       ${profile.command} -p "/usage" --output-format json`] : []),
     `       ${profile.command} --version`,
@@ -182,13 +182,24 @@ export function main(agent: string, argv: string[], io: Io = defaultIo): number 
         scenario: { type: "string" },
         control: { type: "string" },
         "assume-signed-in": { type: "boolean", default: false },
+        "holds-asks": { type: "boolean", default: false },
+        "accept-before-pause": { type: "boolean", default: false },
+        "deadline-ms": { type: "string" },
       },
     })
+    const deadline = values["deadline-ms"] === undefined ? undefined : Number(values["deadline-ms"])
+    if (deadline !== undefined && !(Number.isInteger(deadline) && deadline > 0)) {
+      io.err("--deadline-ms takes a whole number of milliseconds")
+      return 2
+    }
     serve({
       profile,
       assumeSignedIn: values["assume-signed-in"] ?? false,
       scenario: values.scenario ? loadScenario(values.scenario) : DEFAULT_SCENARIO,
       ...(values.control ? { control: values.control } : {}),
+      ...(values["holds-asks"] ? { holdsAsks: true } : {}),
+      ...(values["accept-before-pause"] ? { acceptBeforePause: true } : {}),
+      ...(deadline !== undefined ? { deadlines: { permission: deadline, question: deadline, accept: deadline } } : {}),
       env: io.env,
       exit: (code) => process.exit(code),
     })

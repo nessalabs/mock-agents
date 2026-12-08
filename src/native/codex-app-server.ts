@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { AgentContext, type AgentOptions } from "../engine/agent.js"
+import { AgentContext, type AgentOptions, hostOptions } from "../engine/agent.js"
 import { type Json, type JsonObject, Peer, RpcError } from "../engine/jsonrpc.js"
 import { unifiedDiff } from "../engine/diff.js"
 import { type McpServer } from "../engine/mcp.js"
@@ -462,6 +462,7 @@ export class CodexAppServer {
         loginFailure: () => this.context.loginFailure(),
         fullAccess: () => this.threads.get(id)?.fullAccess ?? false,
         exit: (code) => this.options.exit(code),
+        ...hostOptions(this.options.profile, this.options),
       }
       const session = new MockSession(id, cwd, serversFrom(object(params["config"])), host, wire)
       this.threads.set(id, { id, session, wire, fullAccess: false, subscribed: false })

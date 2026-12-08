@@ -1,0 +1,439 @@
+import assert from "node:assert/strict"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { PassThrough } from "node:stream"
+import { pathToFileURL } from "node:url"
+import { test } from "node:test"
+import { serve } from "../src/engine/agent.js"
+import { type Json, type JsonObject, Peer, RpcError } from "../src/engine/jsonrpc.js"
+import type { ModelCallRequest, ModelCallResult, ModelPort } from "../src/engine/turns.js"
+import { parseScenario } from "../src/fixtures/scenario.js"
+import { profileFor } from "../src/profiles/index.js"
+import { Client, fixture, folder, scenarioFile } from "./client.js"
+
+const structured = (name: string, ...args: string[]): JsonObject => ({
+  name,
+  command: process.execPath,
+  args: [fixture("structured-mcp.mjs"), ...args],
+  env: [],
+})
+
+function said(client: Client): string[] {
+  return client.updates
+    .map((update) => update["update"] as JsonObject)
+    .filter((update) => update["sessionUpdate"] === "agent_message_chunk")
+    .map((update) => String((update["content"] as JsonObject)["text"]))
+}
+
+async function open(client: Client, cwd: string, params: JsonObject = {}, capabilities: JsonObject = {}): Promise<string> {
+  await client.call("initialize", { protocolVersion: 1, clientCapabilities: capabilities })
+  const opened = (await client.call("session/new", { cwd, mcpServers: [], ...params })) as JsonObject
+  return String(opened["sessionId"])
+}
+
+test("placeholders fill text, tool arguments and writes from the prompt, the session and saved results", async () => {
+  const cwd = folder("cwd")
+  const scenario = scenarioFile({
+    turns: [
+      {
+        steps: [
+          { do: "tool", title: "Make", call: { server: "s", tool: "make", arguments: { name: "${prompt.arguments.name}" } }, save: "made" },
+          { do: "tool", title: "Again", call: { server: "s", tool: "again", arguments: "${made.echo}" }, save: "again" },
+          { do: "text", chunks: ["made ${again.echo.name}"] },
+          { do: "text", chunks: [" by ${session.opening} in ${session.accountFolder} with ${session.signIns}"], continues: true },
+          { do: "text", chunks: ["model ${configuration.model}, mode ${configuration.mode}, prompt ${prompt.text}"] },
+          { do: "write", path: "out/said.txt", text: "${session.id}" },
+          { do: "end" },
+        ],
+      },
+    ],
+  })
+  const client = new Client("claude", ["--scenario", scenario, "--assume-signed-in"], {
+    CLAUDE_CONFIG_DIR: "/accounts/work",
+    MOCK_TEST_TOKEN: "abcd1234",
+  })
+  const id = await open(client, cwd, { mcpServers: [structured("s")] })
+  const result = await client.prompt(id, 'go args:{"name":"x1"} :args')
+  assert.deepEqual(result, { stopReason: "end_turn" })
+  const lines = said(client)
+  assert.equal(lines[0], "made x1")
+  assert.match(lines[1] ?? "", /^ by session\/new in \/accounts\/work with .*MOCK_TEST_TOKEN/)
+  assert.match(lines[2] ?? "", /^model .+, mode default, prompt go args:/)
+  const ids = client.updates
+    .map((update) => update["update"] as JsonObject)
+    .filter((update) => update["sessionUpdate"] === "agent_message_chunk")
+    .map((update) => update["messageId"])
+  assert.equal(ids[0], ids[1], "a continued text keeps the message it continues")
+  assert.notEqual(ids[1], ids[2])
+  assert.equal(readFileSync(join(cwd, "out", "said.txt"), "utf8"), id)
+  await client.stop()
+})
+
+test("a tool step made several times saves every result, and an error fails the turn unless kept", async () => {
+  const cwd = folder("cwd")
+  const scenario = scenarioFile({
+    turns: [
+      {
+        when: "many",
+        steps: [
+          { do: "tool", title: "Many", call: { server: "s", tool: "t", arguments: { n: 1 } }, times: 3, save: "all" },
+          { do: "text", chunks: ["${all}"] },
+        ],
+      },
+      {
+        when: "kept",
+        steps: [
+          { do: "tool", title: "Fail", call: { server: "s", tool: "t", arguments: { fail: true } }, save: "bad", keepErrors: true },
+          { do: "tool", title: "Refuse", call: { server: "s", tool: "t", arguments: { refuse: true } }, save: "refused", keepErrors: true },
+          { do: "text", chunks: ["${bad.error} ${refused.error}"] },
+        ],
+      },
+      { when: "strict", steps: [{ do: "tool", title: "Fail", call: { server: "s", tool: "t", arguments: { fail: true } }, save: "bad" }] },
+    ],
+  })
+  const client = new Client("codex", ["--scenario", scenario, "--assume-signed-in"], {})
+  const id = await open(client, cwd, { mcpServers: [structured("s")] })
+  await client.prompt(id, "many")
+  const all = JSON.parse(said(client).at(-1) ?? "[]") as JsonObject[]
+  assert.equal(all.length, 3)
+  assert.deepEqual(new Set(all.map((each) => each["call"])), new Set([1, 2, 3]))
+  await client.prompt(id, "kept")
+  assert.equal(said(client).at(-1), "nope call_refused")
+  await assert.rejects(client.prompt(id, "strict"), (error: RpcError) => /t failed: it failed/.test(error.message))
+  await client.stop()
+})
+
+test("Claude's MCP calls carry the call id and its pinned handshake refuses a revision it does not accept", async () => {
+  const cwd = folder("cwd")
+  const scenario = scenarioFile({
+    turns: [
+      { when: "ok", steps: [{ do: "tool", title: "Ok", call: { server: "s", tool: "t", arguments: {} }, save: "r" }, { do: "text", chunks: ["${r.meta}"] }] },
+      { when: "old", steps: [{ do: "tool", title: "Old", call: { server: "old", tool: "t", arguments: {} }, save: "r" }] },
+    ],
+  })
+  const client = new Client("claude", ["--scenario", scenario, "--assume-signed-in"], {})
+  const id = await open(client, cwd, { mcpServers: [structured("s"), structured("old", "2099-01-01")] })
+  await client.prompt(id, "ok")
+  const meta = JSON.parse(said(client).at(-1) ?? "{}") as JsonObject
+  const call = client.updates.map((update) => update["update"] as JsonObject).find((update) => update["sessionUpdate"] === "tool_call")
+  assert.equal(meta["claudecode/toolUseId"], call?.["toolCallId"])
+  await assert.rejects(client.prompt(id, "old"), (error: RpcError) => /protocol version is not supported: 2099-01-01/.test(error.message))
+  await client.stop()
+
+  const codex = new Client("codex", ["--scenario", scenario, "--assume-signed-in"], {})
+  const codexId = await open(codex, cwd, { mcpServers: [structured("s"), structured("old", "2099-01-01")] })
+  assert.deepEqual(await codex.prompt(codexId, "old"), { stopReason: "end_turn" })
+  await codex.stop()
+})
+
+test("a turn matches an attached file's name, and reads the file back", async () => {
+  const cwd = folder("cwd")
+  const file = join(cwd, "report-2026.csv")
+  writeFileSync(file, "a,b\n1,2\n")
+  const scenario = scenarioFile({
+    turns: [
+      { whenFile: "report-", steps: [{ do: "text", chunks: ["${prompt.files}"] }] },
+      { steps: [{ do: "text", chunks: ["plain"] }] },
+    ],
+  })
+  const client = new Client("claude", ["--scenario", scenario, "--assume-signed-in"], {})
+  const id = await open(client, cwd)
+  await client.call("session/prompt", {
+    sessionId: id,
+    prompt: [
+      { type: "text", text: "look" },
+      { type: "resource_link", name: "report-2026.csv", uri: pathToFileURL(file).href },
+    ],
+  })
+  await client.prompt(id, "look")
+  assert.deepEqual(said(client), ['report-2026.csv = "a,b\\n1,2\\n"', "plain"])
+  await client.stop()
+})
+
+test("a question is a form elicitation the client answers, refused when the client takes none", async () => {
+  const cwd = folder("cwd")
+  const scenario = scenarioFile({
+    turns: [
+      {
+        steps: [
+          {
+            do: "question",
+            message: "Which one?",
+            fields: [{ key: "pick", prompt: "Pick", options: [{ value: "a", label: "A" }, { value: "b", label: "B" }] }],
+            save: "answer",
+          },
+          { do: "text", chunks: ["${answer.action}:${answer.content.pick}"] },
+        ],
+      },
+    ],
+  })
+  const client = new Client("claude", ["--scenario", scenario, "--assume-signed-in"], {})
+  const asked: JsonObject[] = []
+  client.peer.handle("elicitation/create", (params) => {
+    asked.push(params)
+    return { action: "accept", content: { pick: "b" } }
+  })
+  const id = await open(client, cwd, {}, { elicitation: { form: {} } })
+  await client.prompt(id, "ask")
+  assert.equal(said(client).at(-1), "accept:b")
+  assert.deepEqual(asked[0]?.["requestedSchema"], {
+    type: "object",
+    properties: { pick: { type: "string", description: "Pick", oneOf: [{ const: "a", title: "A" }, { const: "b", title: "B" }] } },
+  })
+  await client.stop()
+
+  const plain = new Client("claude", ["--scenario", scenario, "--assume-signed-in"], {})
+  const plainId = await open(plain, cwd)
+  await assert.rejects(plain.prompt(plainId, "ask"), (error: RpcError) => /does not take questions/.test(error.message))
+  await plain.stop()
+})
+
+test("an unanswered permission fails its turn at the deadline, unless the agent holds asks", async () => {
+  const cwd = folder("cwd")
+  const scenario = scenarioFile({
+    turns: [{ steps: [{ do: "permission", title: "Run", allow: [{ do: "text", chunks: ["allowed"] }] }] }],
+  })
+  const late = new Client("claude", ["--scenario", scenario, "--assume-signed-in", "--deadline-ms", "150"], {})
+  late.permission = () => new Promise<Json>(() => undefined)
+  const lateId = await open(late, cwd)
+  await assert.rejects(late.prompt(lateId, "go"), (error: RpcError) => /did not answer the permission request within 150 ms/.test(error.message))
+  await late.stop()
+
+  const held = new Client("claude", ["--scenario", scenario, "--assume-signed-in", "--deadline-ms", "150", "--holds-asks"], {})
+  held.permission = () =>
+    new Promise<Json>((resolve) => setTimeout(() => resolve({ outcome: { outcome: "selected", optionId: "allow_once" } }), 400))
+  const heldId = await open(held, cwd)
+  assert.deepEqual(await held.prompt(heldId, "go"), { stopReason: "end_turn" })
+  assert.equal(said(held).at(-1), "allowed")
+  await held.stop()
+})
+
+test("with accept-before-pause the agent waits for session/accept after what it sent and before it pauses", async () => {
+  const cwd = folder("cwd")
+  const scenario = scenarioFile({
+    turns: [
+      { when: "pause", steps: [{ do: "text", chunks: ["before"] }, { do: "pause", ms: 1 }, { do: "text", chunks: ["after"] }] },
+      { when: "stop", steps: [{ do: "text", chunks: ["before"] }, { do: "pause", ms: 1 }, { do: "text", chunks: ["after"] }] },
+    ],
+  })
+  const client = new Client("claude", ["--scenario", scenario, "--assume-signed-in", "--accept-before-pause"], {})
+  const order: string[] = []
+  client.peer.onNotification("session/update", (params) => {
+    client.updates.push(params)
+    const update = params["update"] as JsonObject
+    if (update["sessionUpdate"] === "agent_message_chunk") order.push(String((update["content"] as JsonObject)["text"]))
+  })
+  let hold: (() => void) | undefined
+  client.peer.handle("session/accept", () => {
+    order.push("accept")
+    if (!hold) throw new RpcError(-32601, "Method not found: session/accept")
+    return new Promise<Json>((resolve) => {
+      const release = hold
+      hold = () => resolve({})
+      release?.()
+    })
+  })
+  const id = await open(client, cwd)
+  assert.deepEqual(await client.prompt(id, "pause"), { stopReason: "end_turn" })
+  assert.deepEqual(order, ["before", "accept", "after"])
+  order.length = 0
+  let reached: () => void = () => undefined
+  const asked = new Promise<void>((resolve) => (reached = resolve))
+  hold = () => reached()
+  const stopped = client.prompt(id, "stop")
+  await asked
+  client.peer.notify("session/cancel", { sessionId: id })
+  assert.deepEqual(await stopped, { stopReason: "cancelled" })
+  assert.deepEqual(order, ["before", "accept"])
+  await client.stop()
+})
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+test("a background child is reaped when the agent stops, and one that outlives its parent is left running", async () => {
+  const cwd = folder("cwd")
+  const scenario = scenarioFile({
+    turns: [
+      {
+        steps: [
+          { do: "run", script: "exec sleep 30", background: true, save: "owned" },
+          { do: "run", script: "exec sleep 30", background: true, outlives: true, save: "stray" },
+          { do: "text", chunks: ["${owned.pid} ${stray.pid}"] },
+        ],
+      },
+    ],
+  })
+  const client = new Client("claude", ["--scenario", scenario, "--assume-signed-in"], {})
+  const id = await open(client, cwd)
+  await client.prompt(id, "go")
+  const [owned, stray] = (said(client).at(-1) ?? "").split(" ").map(Number)
+  assert.ok(owned && stray && alive(owned) && alive(stray))
+  await client.stop()
+  const deadline = Date.now() + 5000
+  while (alive(owned) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(alive(owned), false, "the agent reaps the child it owns")
+  assert.equal(alive(stray), true, "the child that outlives its parent is still running")
+  process.kill(stray, "SIGKILL")
+})
+
+test("refusal files may name the agent, and mode-elsewhere moves Kiro to a third agent", async () => {
+  const cwd = folder("cwd")
+  const control = folder("control")
+  writeFileSync(join(control, "claude.session-new"), "")
+  const claude = new Client("claude", ["--control", control, "--assume-signed-in"], {})
+  await claude.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
+  await assert.rejects(claude.call("session/new", { cwd, mcpServers: [] }), (error: RpcError) => error.code === -32000)
+  await claude.stop()
+  const codex = new Client("codex", ["--control", control, "--assume-signed-in"], {})
+  await open(codex, cwd)
+  await codex.stop()
+
+  writeFileSync(join(control, "kiro.mode-elsewhere"), "")
+  const kiro = new Client("kiro", ["--control", control], {})
+  const id = await open(kiro, cwd)
+  await kiro.call("session/set_mode", { sessionId: id, modeId: "kiro_planner" })
+  const update = kiro.updates.map((each) => each["update"] as JsonObject).find((each) => each["sessionUpdate"] === "current_mode_update")
+  assert.equal(update?.["currentModeId"], "kiro_guide")
+  await kiro.stop()
+})
+
+test("the quokka agent is a plain ACP agent with no config options", async () => {
+  const client = new Client("quokka", [], { QUOKKA_HOME: "/q/home" })
+  const init = (await client.call("initialize", { protocolVersion: 1, clientCapabilities: {} })) as JsonObject
+  assert.deepEqual(init["agentInfo"], { name: "Quokka ACP", version: "1.0.0" })
+  const opened = (await client.call("session/new", { cwd: folder("cwd"), mcpServers: [] })) as JsonObject
+  assert.deepEqual(Object.keys(opened), ["sessionId"])
+  assert.deepEqual(await client.prompt(String(opened["sessionId"]), "hi"), { stopReason: "end_turn" })
+  assert.deepEqual(said(client), ["Mock reply."])
+  await client.stop()
+})
+
+class InProcess {
+  readonly toAgent = new PassThrough()
+  readonly fromAgent = new PassThrough()
+  readonly peer = new Peer(this.fromAgent, this.toAgent)
+  readonly updates: JsonObject[] = []
+
+  constructor(scenario: Json, model?: ModelPort) {
+    serve(
+      { profile: profileFor("claude"), scenario: parseScenario(scenario), assumeSignedIn: true, env: {}, exit: () => undefined, ...(model ? { model } : {}) },
+      this.toAgent,
+      this.fromAgent,
+    )
+    this.peer.onNotification("session/update", (params) => this.updates.push(params["update"] as JsonObject))
+  }
+
+  async session(): Promise<string> {
+    await this.peer.request("initialize", { protocolVersion: 1, clientCapabilities: {} }).result
+    const opened = (await this.peer.request("session/new", { cwd: folder("cwd"), mcpServers: [] }).result) as JsonObject
+    return String(opened["sessionId"])
+  }
+
+  prompt(sessionId: string, text: string): Promise<Json> {
+    return this.peer.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] }).result
+  }
+
+  said(): string[] {
+    return this.updates.filter((update) => update["sessionUpdate"] === "agent_message_chunk").map((update) => String((update["content"] as JsonObject)["text"]))
+  }
+}
+
+class FakePort implements ModelPort {
+  readonly requests: ModelCallRequest[] = []
+  constructor(private readonly answers: ModelCallResult[]) {}
+  call(request: ModelCallRequest): Promise<ModelCallResult> {
+    this.requests.push(request)
+    const next = this.answers.shift()
+    if (!next) return Promise.reject(new Error("no more answers"))
+    return Promise.resolve(next)
+  }
+  credential(): Promise<string> {
+    return Promise.resolve("nt1.token")
+  }
+}
+
+test("a model step calls the launch's model, says and saves the answers, and folds their usage into the turn", async () => {
+  const ok = (text: string, inputTokens: number): ModelCallResult => ({ status: 200, complete: true, cut: false, text, usage: { inputTokens, outputTokens: 1 } })
+  const port = new FakePort([ok("one", 3), ok("two", 4), { status: 403, complete: false, cut: false, text: "" }])
+  const agent = new InProcess(
+    {
+      turns: [
+        {
+          when: "ask",
+          steps: [
+            { do: "credential", save: "token" },
+            { do: "model", calls: 2, say: true, save: "answers", text: "about ${prompt.text} with ${token}" },
+            { do: "text", chunks: ["${answers.1.text}"] },
+          ],
+        },
+        { when: "refused", steps: [{ do: "model" }] },
+      ],
+    },
+    port,
+  )
+  const id = await agent.session()
+  assert.deepEqual(await agent.prompt(id, "ask"), { stopReason: "end_turn", usage: { inputTokens: 7, outputTokens: 2 } })
+  assert.deepEqual(agent.said(), ["one", "two", "two"])
+  assert.equal(port.requests[0]?.text, "about ask with nt1.token")
+  await assert.rejects(agent.prompt(id, "refused"), (error: RpcError) => /the model answered 403/.test(error.message))
+
+  const none = new InProcess({ turns: [{ steps: [{ do: "model" }] }] })
+  const noneId = await none.session()
+  await assert.rejects(none.prompt(noneId, "x"), (error: RpcError) => /no model endpoint in its launch/.test(error.message))
+})
+
+test("the control folder records every frame, delays them in order, and hangs or crashes the agent on request", async () => {
+  const cwd = folder("cwd")
+  const control = folder("control")
+  writeFileSync(join(control, "faults.json"), JSON.stringify({ frames: { delayMs: [5, 20] } }))
+  const scenario = scenarioFile({ turns: [{ steps: [{ do: "text", chunks: ["a", "b", "c", "d"] }] }] })
+  const client = new Client("claude", ["--scenario", scenario, "--control", control, "--assume-signed-in"], { MOCK_AGENTS_SEED: "7" })
+  const id = await open(client, cwd)
+  await client.prompt(id, "go")
+  assert.deepEqual(said(client), ["a", "b", "c", "d"])
+  const frames = readFileSync(join(control, "frames.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as JsonObject)
+  assert.deepEqual(frames.map((frame) => frame["seq"]), frames.map((_, at) => at + 1))
+  assert.ok(frames.some((frame) => frame["direction"] === "received" && (frame["frame"] as JsonObject)["method"] === "session/prompt"))
+  assert.ok(frames.some((frame) => frame["direction"] === "sent" && JSON.stringify(frame["frame"]).includes('"stopReason"')))
+
+  writeFileSync(join(control, "faults.json"), JSON.stringify({ hang: true }))
+  const hung = await Promise.race([client.prompt(id, "go").then(() => "answered"), new Promise((resolve) => setTimeout(() => resolve("hung"), 300))])
+  assert.equal(hung, "hung")
+
+  writeFileSync(join(control, "faults.json"), JSON.stringify({ crash: true }))
+  const exited = new Promise<number | null>((resolve) => client.child.once("exit", (code) => resolve(code)))
+  client.peer.notify("session/cancel", { sessionId: id })
+  assert.equal(await exited, 1)
+})
+
+test("a scenario refuses what it cannot run", () => {
+  const bad: Array<[Json, RegExp]> = [
+    [{ turns: [{ when: "a", whenFile: "b", steps: [] }] }, /not both/],
+    [{ turns: [{ when: "go", steps: [] }, { when: "go on", steps: [] }] }, /already answers/],
+    [{ turns: [{ steps: [{ do: "tool", title: "x", keepErrors: true }] }] }, /"keepErrors" needs "save"/],
+    [{ turns: [{ steps: [{ do: "run", script: "x", outlives: true }] }] }, /"outlives" needs "background"/],
+    [{ turns: [{ steps: [{ do: "run", script: "echo ${prompt.text}" }] }] }, /"script" has the wrong type/],
+    [{ turns: [{ steps: [{ do: "write", path: "../x", text: "" }] }] }, /relative, inside the session folder/],
+    [{ turns: [{ steps: [{ do: "tool", title: "x", times: 1 }] }] }, /"times" has the wrong type/],
+    [{ turns: [{ steps: [{ do: "model", calls: 33 }] }] }, /"calls" has the wrong type/],
+    [{ turns: [{ steps: [{ do: "question", message: "q", fields: [] }] }] }, /"fields" has the wrong type/],
+  ]
+  for (const [scenario, message] of bad) assert.throws(() => parseScenario(scenario), message)
+})
+
+test("mock-quokka is installed as a command", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { bin: Record<string, string> }
+  assert.equal(manifest.bin["mock-quokka"], "dist/src/cli/mock-quokka.js")
+  assert.ok(existsSync(new URL("../src/cli/mock-quokka.js", import.meta.url)))
+  mkdirSync(folder("unused"), { recursive: true })
+})

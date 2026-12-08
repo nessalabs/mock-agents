@@ -5,6 +5,7 @@ import type { AccountLocation, LoginState } from "../accounts/store.js"
 import type { Json, JsonObject } from "../engine/jsonrpc.js"
 import type { QueuePolicy, SteeringPolicy } from "../engine/session.js"
 import type { FailureKind } from "../engine/turns.js"
+import type { Handshake } from "../engine/mcp.js"
 
 export interface ErrorFrame {
   readonly code: number
@@ -32,6 +33,10 @@ export interface Profile {
   readonly rejectCancels?: (kind: string) => boolean
   readonly permissionShowsOldText?: boolean
   readonly failureText?: (kind: FailureKind) => string | undefined
+  readonly mcpHandshake?: Handshake
+  readonly mcpCallMeta?: (id: string) => JsonObject
+  readonly accountVariable?: string
+  readonly modeIsModel?: boolean
 }
 
 export const AUTH_REQUIRED: ErrorFrame = { code: -32000, message: "Authentication required" }
@@ -40,6 +45,15 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..")
 
 export function recording(name: string): JsonObject[] {
   return JSON.parse(readFileSync(join(root, "recordings", name), "utf8")) as JsonObject[]
+}
+
+export function mcpHandshake(agent: string): Handshake {
+  const clients = JSON.parse(readFileSync(join(root, "recordings", "mcp-clients.json"), "utf8")) as {
+    agents: Record<string, { asks: string; accepts: string[] | "any" }>
+  }
+  const found = clients.agents[agent]
+  if (!found) throw new Error(`no recorded MCP handshake for ${agent}`)
+  return { asks: found.asks, accepts: found.accepts }
 }
 
 export function resultOf(frames: JsonObject[], id: number): JsonObject {

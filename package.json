@@ -12,7 +12,8 @@
     "mock-codex": "dist/src/cli/mock-codex.js",
     "mock-opencode": "dist/src/cli/mock-opencode.js",
     "mock-kiro": "dist/src/cli/mock-kiro.js",
-    "mock-agy": "dist/src/cli/mock-agy.js"
+    "mock-agy": "dist/src/cli/mock-agy.js",
+    "mock-quokka": "dist/src/cli/mock-quokka.js"
   },
   "exports": {
     ".": "./dist/src/index.js"
@@ -26,6 +27,7 @@
     "LICENSE"
   ],
   "scripts": {
+    "prepare": "tsc -p .",
     "build": "tsc -p .",
     "test": "tsc -p . && node --test --test-timeout=20000 \"dist/test/**/*.test.js\" && node --test --test-timeout=900000 dist/test/fixture-cli.js",
     "check": "tsc -p . --noEmit",

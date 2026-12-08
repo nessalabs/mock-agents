@@ -9,7 +9,7 @@ export const KNOWN_CAPABILITIES = [
 
 export type Capability = (typeof KNOWN_CAPABILITIES)[number]
 
-export const EVAL_CAPABILITIES: readonly Capability[] = ["agent.mock", "agent.mock.native"]
+export const EVAL_CAPABILITIES: readonly Capability[] = ["agent.mock", "agent.mock.native", "provider.fake"]
 
 export interface CapabilityManifest {
   readonly capabilities: readonly Capability[]

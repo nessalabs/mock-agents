@@ -11,8 +11,9 @@ reducer an event and does what the effects say.
 stateDiagram-v2
     [*] --> Idle
     Idle --> Running: prompt / accept(turn), start(turn)
-    Running --> Asking: ask(turn) / asked(turn, ask)
+    Running --> Asking: ask(turn, waits) / asked(turn, ask)
     Asking --> Running: answer(turn, ask) / resume
+    Asking --> Running: expire(turn, ask) / withdraw(ask), resume
     Asking --> Running: cancel / withdraw(ask), resume, abort(turn), mark cancelled
     Running --> Running: cancel / abort(turn), mark cancelled
     Running --> AwaitingCancel: await-cancel(turn)
@@ -28,16 +29,43 @@ stateDiagram-v2
 | Running, Asking, AwaitingCancel | prompt, agent queues prompts | same | accept(turn); the turn joins the queue |
 | Running, Asking, AwaitingCancel | prompt, agent does not queue | same | accept(turn), settle(turn, refused busy) |
 | any, closed | prompt | same | accept(turn), settle(turn, refused closed) |
-| Running(turn) | ask(turn), not cancelled | Asking(turn, ask) | asked |
+| Running(turn) | ask(turn, waits), not cancelled | Asking(turn, ask, waits) | asked |
 | Asking(turn, ask) | answer(turn, ask) | Running(turn) | resume |
-| Asking | answer for another turn or ask | same | none: a stale answer is dropped |
+| Asking(turn, ask) | expire(turn, ask): its deadline passed | Running(turn) | withdraw(ask), resume; the agent then fails the turn |
+| Asking | answer or expire for another turn or ask | same | none: a stale answer is dropped |
+| any, turn may still send updates | spawn(turn, outlives) | same, the child held | spawned(child) |
+| any, turn may not send updates | spawn(turn, outlives) | same | none: a cancelled or settled turn starts nothing |
+| any | exited(child) | the child let go | none |
 | Running | cancel | Running, cancelled | abort(turn): a waiting step, such as an MCP call, stops now |
 | Asking | cancel | Running, cancelled | withdraw(ask), resume, abort(turn) |
 | AwaitingCancel | cancel | next queued turn or Idle | abort(turn), settle(turn, cancelled) |
 | Running(turn) | finish(turn, reason) | next queued turn or Idle | abort(turn), settle(turn, cancelled if marked, else reason) |
 | Running(turn) | fail(turn) | next queued turn or Idle | abort(turn), settle(turn, cancelled if marked, else failed) |
 | any | finish, fail, ask or await-cancel for a turn that is not current | same | none |
-| any | close | Idle, closed | withdraw an open ask, settle the current and every queued turn as cancelled |
+| any | close | Idle, closed | withdraw an open ask, reap(child) each child it holds, or leave(child) one that outlives its parent, settle the current and every queued turn as cancelled |
+
+## Waits
+
+An ask is a request the agent sent and waits on. It waits on the person
+(`session/request_permission`, an `elicitation/create` question) or on the
+client (`session/accept` before a pause, with `--accept-before-pause`). Both
+are the same phase: a cancel withdraws either, a close withdraws either, and
+only the open ask's own answer resumes the turn. They differ in two ways:
+
+- Only a wait on the person holds a steer (claude-agent-acp's `hold`).
+- A wait on the person has a deadline unless the agent was started with
+  `--holds-asks` (a permission 120 s, a question 300 s); a wait on the client
+  always has one (10 s). A deadline is `expire`: the ask is withdrawn, the
+  turn resumes and then fails, never as cancelled.
+
+## Children
+
+A `run` step with `background` starts a child process the session holds. A
+turn that may no longer send updates starts none. A child that exits on its
+own is let go. When the session closes, which includes the agent's input
+closing, each child it still holds is reaped (killed), except one started
+with `outlives`, which is left running in the agent's process group so a
+check can see whether the host stops the whole group.
 
 ## Rules
 
@@ -52,6 +80,12 @@ stateDiagram-v2
 - A cancelled turn ends `cancelled`, whatever the runner reported after.
 - Only the open ask's own answer resumes a turn; any other answer is dropped.
 - A cancelled turn has no open ask.
+- An ask is open exactly while the session waits on it; it ends once,
+  answered or withdrawn, and an expired ask is withdrawn and does not cancel
+  the turn.
+- A child is started only by a turn that may still act, and runs exactly
+  while the session holds it. A closed session holds no child. It reaps only
+  a child that does not outlive its parent, and leaves only one that does.
 - A closed session queues nothing, and an idle one carries no cancel mark and
   no queue.
 
@@ -85,16 +119,17 @@ Steering rules, checked with the turn rules:
 - An injected steer is delivered once, held, adopted as a turn or forgotten
   at close; it is never lost silently.
 - A steer is delivered only to a turn that may still send updates.
-- Only an open ask holds steers.
+- Only an open wait on the person holds steers.
 - An adopted turn is the current turn or queued.
 
 ## Verification
 
 `test/session.test.ts` explores every sequence of events up to nine steps
-long, over three prompts and two asks, with and without queueing (over a
-thousand distinct states each), and again with two steers under each agent's
-steering policy, and checks the rules above after every step.
-Thirteen negative controls each remove one defence from the compiled reducer
+long, over three prompts, two asks (on the person or the client, answered or
+expired) and two children (owned or outliving), with and without queueing
+(over a thousand distinct states each), and again with two steers under each
+agent's steering policy, and checks the rules above after every step.
+Nineteen negative controls each remove one defence from the compiled reducer
 and must make that exploration fail:
 
 | Control | Rule it breaks |
@@ -112,6 +147,12 @@ and must make that exploration fail:
 | a cancel while asking drops the steers it held | an injected steer is never lost |
 | a steer is injected into a cancelled turn | a steer is delivered only to a turn that may speak |
 | a steer that starts a turn of its own is not run | an adopted turn is current or queued |
+| a close does not reap a child that does not outlive its parent | a child runs exactly while the session holds it |
+| a close reaps a child that outlives its parent | a child that outlives its parent is never reaped |
+| a closed session keeps its children | a closed session holds no child |
+| a cancelled turn starts a child | a child is started only by a turn that may still act |
+| an expired ask is not withdrawn | an expired ask is withdrawn |
+| a wait on the client holds steers | only an open wait on the person holds steers |
 
 `test/steering.test.ts` drives both mocks over the wire: a steer joins a
 running turn, an idle steer (promptRequired, or a detached Codex turn), a

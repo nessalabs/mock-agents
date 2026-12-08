@@ -4,7 +4,7 @@ import type { ServerResponse } from "node:http"
 import { crc32 } from "node:zlib"
 import type { Json, JsonObject } from "../engine/jsonrpc.js"
 import { json, listen, routeApi } from "./http.js"
-import { Agent, AgentError, ModelApi, type Script } from "./script.js"
+import { Agent, AgentError, ModelApi, type ModelReply, type Script, type StatusReply } from "./script.js"
 import { geminiQuota, rateMessage } from "./policies.js"
 
 type Format = ModelApi | "kiro"
@@ -15,7 +15,7 @@ export interface ModelRequest {
   background: boolean
   target: string
 }
-export type ModelStep = Exclude<Script, { type: "crash" }> & { prefix?: string[] }
+export type ModelStep = Exclude<ModelReply, { type: "crash" }> & { prefix?: string[] }
 export const formats: Record<Agent, Format> = {
   claude: ModelApi.AnthropicMessages,
   codex: ModelApi.OpenAIResponses,
@@ -55,6 +55,34 @@ function problem(res: ServerResponse, format: Format, error: AgentError) {
   }
 }
 
+export function errorType(status: number): string {
+  if (status === 400) return "invalid_request_error"
+  if (status === 401) return "authentication_error"
+  if (status === 402) return "billing_error"
+  if (status === 403) return "permission_error"
+  if (status === 404) return "not_found_error"
+  if (status === 413) return "request_too_large"
+  if (status === 429) return "rate_limit_error"
+  if (status === 529) return "overloaded_error"
+  return "api_error"
+}
+
+function statusProblem(res: ServerResponse, format: Format, step: StatusReply) {
+  const type = errorType(step.status)
+  const message = step.message ?? `mock ${step.status}`
+  const headers = step.retryAfterSeconds !== undefined ? { "retry-after": String(step.retryAfterSeconds) } : {}
+  switch (format) {
+    case "kiro":
+      return json(res, { __type: type, message }, step.status, { ...headers, "x-amzn-errortype": type })
+    case ModelApi.AnthropicMessages:
+      return json(res, { type: "error", error: { type, message } }, step.status, headers)
+    case ModelApi.GeminiGenerateContent:
+      return json(res, { error: { code: step.status, status: type.toUpperCase(), message } }, step.status, headers)
+    default:
+      return json(res, { error: { type, code: type, message, param: null } }, step.status, headers)
+  }
+}
+
 function awsFrame(type: string, data: unknown) {
   const headers = Buffer.concat(
     Object.entries({ ":message-type": "event", ":event-type": type, ":content-type": "application/json" }).map(
@@ -78,6 +106,7 @@ function awsFrame(type: string, data: unknown) {
 
 function respond(res: ServerResponse, format: Format, request: ModelRequest, step: ModelStep, agent?: Agent) {
   if (step.type === "error") return problem(res, format, step.error)
+  if (step.type === "status") return statusProblem(res, format, step)
   if (step.type === "hang") return
   const { body, path } = request
   const id = randomUUID(),
@@ -227,7 +256,7 @@ export async function modelServer(format: Format, pick: (call: ModelRequest) => 
 export function mockApi(): ReturnType<typeof routeApi>
 export function mockApi(options: {
   format: ModelApi
-}): Promise<Awaited<ReturnType<typeof modelServer>> & { next(step: Script): void }>
+}): Promise<Awaited<ReturnType<typeof modelServer>> & { next(step: ModelReply): void }>
 export async function mockApi(options?: { format: ModelApi }) {
   if (!options) return routeApi()
   const queue: ModelStep[] = []
@@ -238,7 +267,7 @@ export async function mockApi(options?: { format: ModelApi }) {
   })
   return {
     ...model,
-    next(step: Script) {
+    next(step: ModelReply) {
       if (step.type === "crash") throw new Error("A model request cannot crash a CLI")
       queue.push(structuredClone(step))
     },

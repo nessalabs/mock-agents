@@ -1,5 +1,5 @@
 import type { JsonObject } from "../engine/jsonrpc.js"
-import type { Profile } from "./profile.js"
+import { type Profile, mcpHandshake } from "./profile.js"
 
 function keyedInitialize(name: string, version: string): JsonObject {
   return {
@@ -37,6 +37,7 @@ export const opencode: Profile = {
   agent: "opencode",
   command: "mock-opencode",
   adapter: { name: "OpenCode", version: "1.18.31" },
+  mcpHandshake: mcpHandshake("opencode"),
   recorded: { initialize: false, sessionNew: false },
   account: null,
   promptQueue: "refuse",
@@ -58,6 +59,8 @@ export const kiro: Profile = {
   agent: "kiro",
   command: "mock-kiro",
   adapter: { name: "Kiro CLI Agent", version: "3.8.0" },
+  mcpHandshake: mcpHandshake("kiro"),
+  modeIsModel: true,
   recorded: { initialize: false, sessionNew: false },
   account: null,
   promptQueue: "refuse",
@@ -71,6 +74,24 @@ export const kiro: Profile = {
       { id: "kiro_planner", name: "kiro_planner" },
       { id: "kiro_guide", name: "kiro_guide" },
     ], "kiro_default"),
+  sessionNotifications: () => [],
+  signInExpired: { code: -32000, message: "Authentication required" },
+  usageLimit: NO_LIMIT,
+}
+
+export const quokka: Profile = {
+  agent: "quokka",
+  command: "mock-quokka",
+  adapter: { name: "Quokka ACP", version: "1.0.0" },
+  recorded: { initialize: false, sessionNew: false },
+  account: null,
+  accountVariable: "QUOKKA_HOME",
+  promptQueue: "refuse",
+  sessionNewNeedsLogin: false,
+  fullAccessMode: null,
+  initialize: () => ({ ...keyedInitialize("Quokka ACP", "1.0.0"), _meta: { steering: { supported: false } } }),
+  authStatus: () => null,
+  sessionNew: (sessionId) => ({ sessionId }),
   sessionNotifications: () => [],
   signInExpired: { code: -32000, message: "Authentication required" },
   usageLimit: NO_LIMIT,

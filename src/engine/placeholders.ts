@@ -1,0 +1,168 @@
+import { spawnSync } from "node:child_process"
+import { createHash, randomUUID } from "node:crypto"
+import { closeSync, openSync, readSync } from "node:fs"
+import { fileURLToPath } from "node:url"
+import type { Json, JsonObject } from "./jsonrpc.js"
+
+export type Saved = Record<string, Json>
+
+const WHOLE = /^\$\{([A-Za-z0-9_-]+)((?:\.[A-Za-z0-9_-]+)*)\}$/
+const ANY = /\$\{([A-Za-z0-9_-]+)((?:\.[A-Za-z0-9_-]+)*)\}/g
+const FILE_HEAD_BYTES = 256
+const AGENT_ORIGIN = "Agent-authored input (source identity, not owner authority): "
+
+function plain(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function lookup(saved: Saved, name: string, path: string): Json | undefined {
+  if (!Object.hasOwn(saved, name)) return undefined
+  let value: Json | undefined = saved[name]
+  for (const key of path.split(".").filter(Boolean)) {
+    if (!plain(value) && !Array.isArray(value)) return undefined
+    if (Array.isArray(value)) {
+      const index = Number(key)
+      if (!Number.isInteger(index) || index < 0 || index >= value.length) return undefined
+      value = value[index]
+      continue
+    }
+    if (!Object.hasOwn(value, key)) return undefined
+    value = value[key]
+  }
+  return value
+}
+
+export function filled(value: Json, saved: Saved): Json {
+  if (typeof value === "string") {
+    const whole = WHOLE.exec(value)
+    if (whole) return lookup(saved, whole[1] as string, whole[2] as string) ?? value
+    return value.replace(ANY, (all, name: string, path: string) => {
+      const found = lookup(saved, name, path)
+      if (found === undefined) return all
+      return typeof found === "string" ? found : JSON.stringify(found)
+    })
+  }
+  if (Array.isArray(value)) return value.map((each) => filled(each, saved))
+  if (plain(value)) return Object.fromEntries(Object.entries(value).map(([key, each]) => [key, filled(each, saved)]))
+  return value
+}
+
+export function asText(value: Json): string {
+  return typeof value === "string" ? value : JSON.stringify(value)
+}
+
+export function promptArguments(text: string): JsonObject {
+  const start = text.indexOf(" args:")
+  const end = text.indexOf(" :args", start)
+  if (start < 0 || end < 0) return {}
+  const value = JSON.parse(text.slice(start + " args:".length, end)) as Json
+  if (!plain(value)) throw new Error("a prompt's arguments are not an object")
+  return value
+}
+
+export function promptSource(text: string): JsonObject {
+  const start = text.indexOf(AGENT_ORIGIN)
+  if (start < 0) return {}
+  const from = start + AGENT_ORIGIN.length
+  const end = text.indexOf("}", from)
+  if (end < 0) return {}
+  const value = JSON.parse(text.slice(from, end + 1)) as Json
+  if (!plain(value)) throw new Error("an agent source is not an object")
+  return value
+}
+
+function blocksOf(blocks: Json, type: string): JsonObject[] {
+  return Array.isArray(blocks) ? blocks.filter((block): block is JsonObject => plain(block) && block["type"] === type) : []
+}
+
+export function promptImages(blocks: Json): string {
+  const images = blocksOf(blocks, "image")
+  if (images.length === 0) return "none"
+  return images
+    .map((block) => `${String(block["mimeType"])} ${typeof block["data"] === "string" ? Buffer.from(block["data"], "base64").length : 0} bytes`)
+    .join(", ")
+}
+
+function fileHead(uri: Json | undefined): string {
+  let fd: number | undefined
+  try {
+    fd = openSync(fileURLToPath(String(uri)), "r")
+    const buffer = Buffer.alloc(FILE_HEAD_BYTES)
+    const read = readSync(fd, buffer, 0, FILE_HEAD_BYTES, 0)
+    return buffer.subarray(0, read).toString("utf8")
+  } catch {
+    return "missing"
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
+export function promptFiles(blocks: Json): string {
+  const links = blocksOf(blocks, "resource_link")
+  if (links.length === 0) return "none"
+  return links.map((block) => `${String(block["name"])} = ${JSON.stringify(fileHead(block["uri"]))}`).join(", ")
+}
+
+export function fingerprint(secret: string | undefined): string {
+  return secret ? createHash("sha256").update(secret).digest("hex").slice(0, 16) : "none"
+}
+
+export function credentialFacts(env: NodeJS.ProcessEnv): JsonObject {
+  const filledIn = spawnSync("git", ["credential", "fill"], {
+    input: "protocol=https\nhost=github.com\n\n",
+    env: {
+      ...env,
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_ASKPASS: "",
+      SSH_ASKPASS: "",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+    },
+    encoding: "utf8",
+    timeout: 10_000,
+  })
+  const password = filledIn.status === 0 ? /^password=(.*)$/m.exec(filledIn.stdout ?? "")?.[1] : undefined
+  return { githubToken: fingerprint(env["GH_TOKEN"]), gitPassword: fingerprint(password) }
+}
+
+function signInNames(env: NodeJS.ProcessEnv): string[] {
+  return Object.keys(env)
+    .filter((name) => /_(KEY|TOKEN)$/.test(name) && env[name])
+    .sort()
+}
+
+export interface Opened {
+  readonly id: string
+  readonly opening: "session/new" | "session/resume"
+  readonly cwd: string
+  readonly systemPrompt: string
+}
+
+export function sessionFacts(opened: Opened, accountVariable: string | undefined, env: NodeJS.ProcessEnv): JsonObject {
+  const names = signInNames(env)
+  return {
+    id: opened.id,
+    opening: opened.opening,
+    cwd: opened.cwd,
+    systemPrompt: opened.systemPrompt,
+    accountFolder: (accountVariable && env[accountVariable]) || "default",
+    signIns: names.length ? names.join(",") : "none",
+    signInTails: names.length ? names.map((name) => `${name}:${(env[name] ?? "").slice(-4)}`).join(",") : "none",
+  }
+}
+
+export function promptFacts(text: string, blocks: Json, steps: Json): JsonObject {
+  const said = JSON.stringify(steps)
+  return {
+    text,
+    id: randomUUID(),
+    ...(/\$\{prompt\.arguments[.}]/.test(said) ? { arguments: promptArguments(text) } : {}),
+    ...(said.includes("${prompt.source") ? { source: promptSource(text) } : {}),
+    images: promptImages(blocks),
+    files: promptFiles(blocks),
+  }
+}
+
+export function mentions(steps: Json, name: string): boolean {
+  return JSON.stringify(steps).includes("${" + name + ".")
+}

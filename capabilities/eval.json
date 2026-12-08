@@ -1,6 +1,7 @@
 {
   "capabilities": [
     "agent.mock",
-    "agent.mock.native"
+    "agent.mock.native",
+    "provider.fake"
   ]
 }

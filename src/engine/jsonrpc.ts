@@ -22,6 +22,11 @@ interface Pending {
   reject: (error: RpcError) => void
 }
 
+export interface Tap {
+  received(message: JsonObject): boolean
+  sent(message: JsonObject, write: () => void): void
+}
+
 export class Peer {
   private readonly handlers = new Map<string, Handler>()
   private readonly notifications = new Map<string, NotificationHandler>()
@@ -33,6 +38,7 @@ export class Peer {
   constructor(
     input: Readable,
     private readonly output: Writable,
+    private readonly tap?: Tap,
   ) {
     const lines = createInterface({ input, crlfDelay: Infinity })
     lines.on("line", (line) => this.receive(line))
@@ -76,7 +82,14 @@ export class Peer {
 
   private write(message: JsonObject): void {
     if (this.closed) return
-    this.output.write(`${JSON.stringify(message)}\n`)
+    const line = `${JSON.stringify(message)}\n`
+    if (!this.tap) {
+      this.output.write(line)
+      return
+    }
+    this.tap.sent(message, () => {
+      if (!this.closed) this.output.write(line)
+    })
   }
 
   close(): void {
@@ -101,6 +114,7 @@ export class Peer {
       return
     }
     const message = parsed as JsonObject
+    if (this.tap && !this.tap.received(message)) return
     const id = message["id"]
     const method = message["method"]
     if (typeof method === "string") {
