@@ -508,7 +508,6 @@ export class MockSession {
       const login = this.host.loginFailure()
       if (login) throw new TurnFailure(login)
       context = { saved: await this.facts(pending, steps, signal), lastMessage: undefined, usage: [], rest: steps }
-      this.contexts.set(turn, context)
       if (signal.aborted) throw new TurnCancelled()
       const opened = this.host.model?.turn?.(pending.text, signal, this.chosenModel())
       if (opened) this.modelTurns.add(turn)
@@ -525,6 +524,7 @@ export class MockSession {
       }
       if (opening && "usage" in opening && opening.usage) context.usage.push(opening.usage)
       this.guard(turn)
+      this.contexts.set(turn, context)
       const ended = (await this.runSteps(turn, steps, signal, context)) ?? "end_turn"
       if (ended === "end_turn" && !this.usages.has(turn)) {
         const usage = sumUsage(context.usage)

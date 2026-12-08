@@ -52,11 +52,11 @@ interface Setup {
   readonly control: string
 }
 
-async function start(scenario: Json, adversarial?: Json, env: NodeJS.ProcessEnv = {}, meta?: Json): Promise<Setup> {
+async function start(scenario: Json, adversarial?: Json, env: NodeJS.ProcessEnv = {}, meta?: Json, args: string[] = []): Promise<Setup> {
   const cwd = folder("cwd")
   const control = folder("control")
   if (adversarial !== undefined) writeFileSync(join(control, "faults.json"), JSON.stringify({ adversarial }))
-  const client = new Client("claude", ["--scenario", scenarioFile(scenario), "--control", control, "--assume-signed-in"], env)
+  const client = new Client("claude", ["--scenario", scenarioFile(scenario), "--control", control, "--assume-signed-in", ...args], env)
   started.push(client)
   await client.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
   const opened = (await client.call("session/new", { cwd, mcpServers: [], ...(meta !== undefined ? { _meta: meta } : {}) })) as JsonObject
@@ -222,6 +222,21 @@ test("allowAfterStop: with no review open at Stop, nothing is played after it", 
   await setup.client.stop()
 })
 
+test("allowAfterStop: a review already answered is not played again at Stop", async () => {
+  const branch = {
+    turns: [{ steps: [{ do: "permission", title: "Go", kind: "execute", allow: [{ do: "text", chunks: ["in branch"] }, { do: "pause", ms: 10000 }, { do: "text", chunks: ["late"] }] }, { do: "end" }] }],
+  }
+  const setup = await start(branch, { allowAfterStop: true })
+  const prompt = setup.client.prompt(setup.id, "go")
+  await until(() => said(setup.client).includes("in branch"), "the branch")
+  assert.equal(sent(setup.control, "session/request_permission").length, 1)
+  setup.client.peer.notify("session/cancel", { sessionId: setup.id })
+  assert.deepEqual(await prompt, { stopReason: "cancelled" })
+  await quiet(200)
+  assert.deepEqual(said(setup.client), ["in branch"])
+  await setup.client.stop()
+})
+
 const lingering = {
   turns: [
     { when: "next", steps: [{ do: "text", chunks: ["next turn"] }, { do: "end" }] },
@@ -258,6 +273,78 @@ test("callAfterCancel: the turn answers cancelled at once, then plays its remain
       assert.deepEqual(said(setup.client), ["before", "next turn"])
     }
     await setup.client.stop()
+  }
+})
+
+test("callAfterCancel: a pause the late turn plays asks the client nothing, even with --accept-before-pause", async () => {
+  const setup = await start(lingering, { callAfterCancel: true }, {}, undefined, ["--accept-before-pause"])
+  setup.client.peer.handle("session/accept", () => ({}))
+  const prompt = setup.client.prompt(setup.id, "go")
+  await until(() => said(setup.client).includes("before"), "the first step")
+  setup.client.peer.notify("session/cancel", { sessionId: setup.id })
+  assert.deepEqual(await prompt, { stopReason: "cancelled" })
+  await until(() => said(setup.client).includes("after cancel"), "the steps after the cancel")
+  assert.equal(sent(setup.control, "session/accept").length, 0)
+  await setup.client.stop()
+})
+
+test("callAfterCancel under native mock-claude: late messages never land inside the next turn's message", async () => {
+  const scenario = {
+    turns: [
+      { when: "next", steps: [{ do: "text", chunks: ["n1", "n2", "n3", "n4"], delayMs: 40 }, { do: "end" }] },
+      {
+        steps: [
+          { do: "text", chunks: ["before"] },
+          { do: "wait-cancel" },
+          { do: "pause", ms: 50 },
+          { do: "text", chunks: ["late one"] },
+          { do: "tool", title: "Late tool" },
+          { do: "pause", ms: 30 },
+          { do: "text", chunks: ["late two"] },
+        ],
+      },
+    ],
+  }
+  const control = folder("control")
+  writeFileSync(join(control, "faults.json"), JSON.stringify({ adversarial: { callAfterCancel: true } }))
+  const child = spawn(process.execPath, [cli("claude"), "--output-format", "stream-json", "--input-format", "stream-json", "--session-id=s1"], {
+    env: { ...process.env, MOCK_AGENTS_SCENARIO: scenarioFile(scenario), MOCK_AGENTS_CONTROL: control, MOCK_AGENTS_ASSUME_SIGNED_IN: "1" },
+    cwd: folder("cwd"),
+    stdio: ["pipe", "pipe", "inherit"],
+  })
+  try {
+    if (!child.stdout || !child.stdin) throw new Error("no pipes")
+    const frames: JsonObject[] = []
+    const { createInterface } = await import("node:readline")
+    createInterface({ input: child.stdout }).on("line", (line) => frames.push(JSON.parse(line) as JsonObject))
+    const send = (frame: Json): void => void child.stdin?.write(`${JSON.stringify(frame)}\n`)
+    const user = (uuid: string, text: string): Json => ({ type: "user", uuid, session_id: "s1", parent_tool_use_id: null, message: { role: "user", content: [{ type: "text", text }] } })
+    const results = (): number => frames.filter((frame) => frame["type"] === "result").length
+    const deltas = (): string => frames.map((frame) => JSON.stringify(frame)).join("\n")
+    send({ type: "control_request", request_id: "init", request: { subtype: "initialize", hooks: {} } })
+    send(user("first", "go"))
+    await until(() => deltas().includes('"before"'), "the first message")
+    send({ type: "control_request", request_id: "stop", request: { subtype: "interrupt" } })
+    await until(() => results() === 1, "the cancelled turn's result")
+    send(user("second", "next"))
+    await until(() => results() === 2 && deltas().includes("late two"), "the next turn and the late messages")
+    const events = frames
+      .filter((frame) => frame["type"] === "stream_event" || frame["type"] === "result")
+      .map((frame) => (frame["type"] === "result" ? "result" : String((frame["event"] as JsonObject)["type"])))
+    let open = 0
+    for (const event of events) {
+      if (event === "result") open = 0
+      if (event === "message_start") {
+        assert.equal(open, 0, `a message starts inside another: ${events.join(" ")}`)
+        open = 1
+      }
+      if (event === "message_stop") open = 0
+    }
+    const last = frames.filter((frame) => frame["type"] === "result").at(-1) as JsonObject
+    assert.equal(last["result"], "n1n2n3n4")
+    assert.ok(deltas().includes("late one"))
+  } finally {
+    child.kill()
   }
 })
 

@@ -103,8 +103,8 @@ the one faults reader of its control folder.
 | Key | What the mock does | Read when |
 | --- | --- | --- |
 | `skipAsk: true` | a `permission` step runs its `allow` branch without sending a review, as in full access | the step starts |
-| `reuseReview: "previous"` | a review goes out under the JSON-RPC id and `toolCallId` of the session's review before it | the review is sent |
-| `reuseReview: { requestId?, toolCallId? }` | a review goes out under those ids, for example ids another session used (read from `frames.jsonl`); an id still waiting for its answer is not sent, and the turn fails | the review is sent |
+| `reuseReview: "previous"` | a review goes out under the JSON-RPC id and `toolCallId` of the session's review before it | the `permission` step starts |
+| `reuseReview: { requestId?, toolCallId? }` | a review goes out under those ids, for example ids another session used (read from `frames.jsonl`); when that request id is still waiting for its answer, the tool call is announced but no review is sent, and the turn fails | the `permission` step starts |
 | `allowAfterStop: true` | a review still open at `session/cancel` has its `allow` branch played after the prompt answered `cancelled` | the cancel arrives |
 | `callAfterCancel: true` | the prompt answers `cancelled` at once, then the turn plays the steps after the one the cancel stopped | the cancel arrives |
 | `staleCredential: true` | model calls keep sending the first credential the helper gave, never running it again, even on 401 | each model request |
@@ -119,7 +119,8 @@ turn. "A review still open" means a review sent and not yet answered,
 withdrawn or expired. Whether a turn goes on is decided once, at its cancel
 ([session-state.md](session-state.md#a-turn-that-goes-on-after-its-cancel)),
 and only once the turn has started its steps: a cancel that arrives while the
-turn is still reading its scenario or its facts plays nothing after it.
+turn is still reading its scenario or its facts, or opening the model, plays
+nothing after it.
 
 Under native `mock-codex`, items a turn sends after its cancel carry that
 turn's id: the wire keeps a turn's id until the turn can no longer act.

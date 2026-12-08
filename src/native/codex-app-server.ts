@@ -323,6 +323,12 @@ class CodexWire implements TurnWire {
   }
 
   released(turn: number): void {
+    const turnId = this.turnId(turn)
+    for (const [id, open] of this.unfinished) {
+      if (open.turn !== turn) continue
+      this.unfinished.delete(id)
+      this.notify("item/completed", { item: open.item, threadId: this.threadId, turnId, completedAtMs: Date.now() })
+    }
     this.turnIds.delete(turn)
   }
 
