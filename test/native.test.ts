@@ -527,3 +527,24 @@ test("mock-claude's set_model default runs Claude Code's own default, as 2.1.257
     child.kill()
   }
 })
+
+test("mock-codex offers the same modes as codex-acp 1.12.0 on every platform", async () => {
+  const opened = async (route: Route): Promise<JsonObject> => {
+    const child = launch("codex", route, scenarioFile({ turns: [{ steps: [{ do: "text", chunks: ["ok"] }] }] }), signedInHome("codex"))
+    if (!child.stdout || !child.stdin) throw new Error("no pipes")
+    const peer = new Peer(child.stdout, child.stdin)
+    try {
+      await peer.request("initialize", { protocolVersion: 1, clientCapabilities: {} }).result
+      return (await peer.request("session/new", { cwd: folder("cwd"), mcpServers: [] }).result) as JsonObject
+    } finally {
+      child.kill()
+    }
+  }
+  const modesOf = (result: JsonObject): Json => ({
+    modes: result["modes"] ?? null,
+    option: (result["configOptions"] as JsonObject[]).find((option) => option["id"] === "mode") ?? null,
+  })
+  const real = modesOf(await opened("native"))
+  assert.deepEqual(modesOf(await opened("direct")), real)
+  assert.deepEqual(((real as JsonObject)["modes"] as JsonObject)["currentModeId"], "agent")
+})
