@@ -211,11 +211,14 @@ fake model. See [docs/native-clis.md](docs/native-clis.md).
 | Antigravity | approximate (from notes on a 1.5.25 recording) | approximate: config options `model`, `thought_level`, `mode`, tier in `_meta.antigravity.tier` | signed out: `-32000`; limit: `429` (not yet recorded); `auth/status` and `quota/read` answer `-32601` as the real one does |
 
 A Claude `session/new` picks its model the way claude-agent-acp 0.76.0 with
-Claude Code 2.1.257 does (checked against the real binaries): a model named in
-`_meta.claudeCode.options.model` or `ANTHROPIC_CUSTOM_MODEL_OPTION` is added to
-the picker when it is not listed but is not made current; `ANTHROPIC_MODEL`
-makes a model current when the picker offers it. `permissionMode` in `_meta` is
-ignored, so the mode starts at `default` and a client sets it afterwards.
+Claude Code 2.1.257 does (checked against the real binaries). The CLI runs
+`_meta.claudeCode.options.model`, else `ANTHROPIC_MODEL`, else the session's
+`settings.model`, and that model joins the picker when it is not listed, as
+does `ANTHROPIC_CUSTOM_MODEL_OPTION`. The picker shows `ANTHROPIC_MODEL` as
+current when it offers it, else `default`, so the picker and the model a turn
+runs can differ until a client sets the model. `permissionMode` in `_meta` is
+ignored, so the mode starts at `default`. The real adapter also matches
+`ANTHROPIC_MODEL` loosely (aliases, display names); the mock matches exact ids.
 
 Recordings live in `recordings/`, cleaned of session ids and local paths.
 

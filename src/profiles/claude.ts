@@ -46,12 +46,19 @@ export const claude: Profile = {
   mcpCallMeta: (id) => ({ "claudecode/toolUseId": id }),
   accountVariable: "CLAUDE_CONFIG_DIR",
   modelPick: (params, env) => {
-    const pinned = claudeOptions(params)["model"]
-    const custom = env["ANTHROPIC_CUSTOM_MODEL_OPTION"]
-    const asked = env["ANTHROPIC_MODEL"]
+    const options = claudeOptions(params)
+    const settings = options["settings"]
+    const given = (value: unknown): string | undefined => (typeof value === "string" && value.trim() !== "" ? value.trim() : undefined)
+    const pinned = given(options["model"])
+    const fromEnv = given(env["ANTHROPIC_MODEL"])
+    const fromSettings = typeof settings === "object" && settings !== null && !Array.isArray(settings) ? given(settings["model"]) : undefined
+    const runs = pinned ?? fromEnv ?? fromSettings
+    const custom = given(env["ANTHROPIC_CUSTOM_MODEL_OPTION"])
+    const asked = fromEnv
     return {
-      added: [pinned, custom].filter((each): each is string => typeof each === "string" && each !== ""),
+      added: [runs, custom].filter((each): each is string => each !== undefined),
       ...(asked ? { asked } : {}),
+      ...(runs ? { runs } : {}),
     }
   },
   mcpToolKind: "other",

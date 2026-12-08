@@ -16,6 +16,7 @@ export interface ErrorFrame {
 export interface ModelPick {
   readonly added: readonly string[]
   readonly asked?: string
+  readonly runs?: string
 }
 
 export interface Profile {

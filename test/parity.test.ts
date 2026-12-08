@@ -402,6 +402,41 @@ test("the quokka agent is a plain ACP agent with no config options", async () =>
   await client.stop()
 })
 
+async function claudeTurnModel(env: NodeJS.ProcessEnv, options: JsonObject, picked?: string): Promise<string | undefined> {
+  const toAgent = new PassThrough()
+  const fromAgent = new PassThrough()
+  const peer = new Peer(fromAgent, toAgent)
+  const models: Array<string | undefined> = []
+  const port: ModelPort = {
+    call: () => Promise.reject(new Error("no calls")),
+    credential: () => Promise.resolve("nt1.token"),
+    turn: (_text, _signal, model) => {
+      models.push(model)
+      return Promise.resolve({})
+    },
+  }
+  serve(
+    { profile: profileFor("claude"), scenario: parseScenario({ turns: [{ steps: [{ do: "text", chunks: ["ok"] }] }] }), assumeSignedIn: true, env, exit: () => undefined, model: port },
+    toAgent,
+    fromAgent,
+  )
+  await peer.request("initialize", { protocolVersion: 1, clientCapabilities: {} }).result
+  const opened = (await peer.request("session/new", { cwd: folder("cwd"), mcpServers: [], _meta: { claudeCode: { options } } }).result) as JsonObject
+  const sessionId = String(opened["sessionId"])
+  if (picked !== undefined) await peer.request("session/set_config_option", { sessionId, configId: "model", value: picked }).result
+  await peer.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "hi" }] }).result
+  return models[0]
+}
+
+test("mock-claude runs the turn on the model the real Claude Code 2.1.257 sends, whatever the picker shows", async () => {
+  assert.equal(await claudeTurnModel({}, { model: "claude-opus-5-5" }), "claude-opus-5-5")
+  assert.equal(await claudeTurnModel({ ANTHROPIC_MODEL: "sonnet" }, { model: "claude-opus-5-5" }), "claude-opus-5-5")
+  assert.equal(await claudeTurnModel({ ANTHROPIC_MODEL: "claude-unlisted-9" }, {}), "claude-unlisted-9")
+  assert.equal(await claudeTurnModel({}, { settings: { model: "haiku" } }), "haiku")
+  assert.equal(await claudeTurnModel({ ANTHROPIC_MODEL: "sonnet" }, { model: "claude-opus-5-5" }, "haiku"), "haiku")
+  assert.equal(await claudeTurnModel({}, {}), undefined)
+})
+
 class InProcess {
   readonly toAgent = new PassThrough()
   readonly fromAgent = new PassThrough()
@@ -576,7 +611,7 @@ function modelOf(opened: JsonObject): { current: unknown; choices: unknown[] } {
 }
 
 async function openClaude(env: NodeJS.ProcessEnv, options: JsonObject): Promise<JsonObject> {
-  const client = new Client("claude", ["--assume-signed-in"], env)
+  const client = new Client("claude", ["--assume-signed-in"], { ANTHROPIC_MODEL: "", ANTHROPIC_CUSTOM_MODEL_OPTION: "", ...env })
   await client.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
   const opened = (await client.call("session/new", {
     cwd: folder("cwd"),
@@ -606,11 +641,23 @@ test("mock-claude picks the session model the way claude-agent-acp 0.76.0 with C
   assert.deepEqual(nessa.choices, ["default", "opus[1m]", "sonnet", "haiku", "claude-opus-5-5"])
 
   assert.equal(modelOf(await openClaude({ ANTHROPIC_MODEL: "sonnet" }, {})).current, "sonnet")
-  assert.equal(modelOf(await openClaude({ ANTHROPIC_MODEL: "claude-unlisted-9" }, {})).current, "default")
+  const unlisted = modelOf(await openClaude({ ANTHROPIC_MODEL: "claude-unlisted-9" }, {}))
+  assert.equal(unlisted.current, "claude-unlisted-9")
+  assert.deepEqual(unlisted.choices, ["default", "opus[1m]", "sonnet", "haiku", "claude-unlisted-9"])
+
+  const pinWins = modelOf(await openClaude({ ANTHROPIC_MODEL: "claude-unlisted-9" }, { model: "claude-opus-5-5" }))
+  assert.equal(pinWins.current, "default")
+  assert.deepEqual(pinWins.choices, ["default", "opus[1m]", "sonnet", "haiku", "claude-opus-5-5"])
+
+  assert.equal(modelOf(await openClaude({ ANTHROPIC_MODEL: "sonnet" }, { model: "claude-opus-5-5" })).current, "sonnet")
 
   const customOnly = modelOf(await openClaude({ ANTHROPIC_CUSTOM_MODEL_OPTION: "claude-opus-5-5" }, {}))
   assert.equal(customOnly.current, "default")
   assert.ok(customOnly.choices.includes("claude-opus-5-5"))
+
+  const set = modelOf(await openClaude({}, { settings: { model: "claude-unlisted-9" } }))
+  assert.equal(set.current, "default")
+  assert.deepEqual(set.choices, ["default", "opus[1m]", "sonnet", "haiku", "claude-unlisted-9"])
 
   const moded = await openClaude({}, { permissionMode: "acceptEdits" })
   assert.equal((moded["modes"] as JsonObject)["currentModeId"], "default")
