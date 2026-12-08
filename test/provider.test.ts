@@ -177,6 +177,20 @@ test("an unknown, revoked or missing credential is a 401 recorded as such", asyn
   )
 })
 
+test("listing models needs a known key, as the real APIs do", async (t) => {
+  const provider = await fakeProvider()
+  t.after(() => provider.close())
+  const key = provider.key("red")
+  const list = (headers: Record<string, string>, path = "/v1/models"): Promise<number> =>
+    fetch(`${provider.url}${path}`, { headers }).then((res) => res.status)
+  assert.equal(await list({ "x-api-key": key }), 200)
+  assert.equal(await list({ authorization: `Bearer ${key}` }, "/openai/v1/models"), 200)
+  assert.equal(await list({}), 401)
+  assert.equal(await list({ "x-api-key": "sk-other" }), 401)
+  provider.revoke(key)
+  assert.equal(await list({ "x-api-key": key }), 401)
+})
+
 test("fail answers the status the given number of times, 429 with retry-after", async (t) => {
   const provider = await fakeProvider()
   t.after(() => provider.close())

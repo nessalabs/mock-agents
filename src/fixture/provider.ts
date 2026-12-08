@@ -379,7 +379,7 @@ export async function fakeProvider({
     if (req.method === "GET" && (url.pathname === "/v1/models" || url.pathname === "/openai/v1/models")) {
       const listing: ReportApi = url.pathname === "/v1/models" && req.headers["x-api-key"] ? "anthropic" : "openai"
       const presented = credentialOf(listing, req.headers)
-      if (presented && keys.get(presented)?.revoked) return send(res, 401, errorBody(listing, 401))
+      if (presented === null || !keys.has(presented) || keys.get(presented)?.revoked) return send(res, 401, errorBody(listing, 401))
       return send(res, 200, { data: Object.values(FAKE_MODELS).map((id) => ({ id, type: "model", object: "model" })) })
     }
     const report = req.method === "GET" ? REPORTS[url.pathname] : undefined
