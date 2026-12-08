@@ -383,13 +383,13 @@ export class MockSession {
   }
 
   private chosenModel(): string | undefined {
-    const model = this.config.get("model")
-    return model === undefined || model === "" || model === "default" ? undefined : model
+    const model = (this.host.configuration?.(this) ?? { model: this.config.get("model") ?? "" })["model"]
+    return typeof model !== "string" || model === "" || model === "default" ? undefined : model
   }
 
   private settle(turn: number, outcome: Outcome): void {
     const opened = this.modelTurns.delete(turn)
-    if (opened && (outcome.kind === "failed" || (outcome.kind === "stopped" && outcome.reason !== "cancelled"))) this.host.model?.ended?.()
+    if (opened && (outcome.kind === "failed" || (outcome.kind === "stopped" && outcome.reason !== "cancelled"))) setImmediate(() => this.host.model?.ended?.())
     const usage = this.usages.get(turn)
     const failure = this.failures.get(turn)
     this.prompts.delete(turn)

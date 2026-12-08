@@ -100,12 +100,14 @@ caps near 32 s, so a full Claude ladder takes about three minutes.
   `modelEndpoint` (native `mock-codex` decides once per process, so
   `account/read` and every thread agree). Only a credentialed launch waives the
   login check; a port injected by a library user does not. Which model a turn
-  uses: the session's model choice, which a launch seeds with its own model
+  uses: the model the session shows (the same value scenario steps read as
+  `configuration.model`), which a launch seeds with its own model
   (Codex: ACP `session/new` and native `thread/start` both report it, so
   codex-acp echoes it back in `turn/start`); Claude's picker value `default`
   means the launch's model, and a native `set_model` is stored the same way.
   Whether `/models` was listed: one shared promise per process, cleared only
-  when the listing turn was cancelled. `calls.jsonl` numbering: the file
+  when the listing itself fails (its own turn was cancelled), never because a
+  turn waiting on it was cancelled. `calls.jsonl` numbering: the file
   itself.
 - **A refresh never returns a key the call already sent.** A call remembers the
   newest credential version it was given and asks for one newer than that, so

@@ -3,15 +3,16 @@ import { PassThrough } from "node:stream"
 import { test } from "node:test"
 import { serve } from "../src/engine/agent.js"
 import { type Json, type JsonObject, Peer, RpcError } from "../src/engine/jsonrpc.js"
-import type { ModelPort, TurnOpening } from "../src/engine/turns.js"
+import type { ModelCallRequest, ModelCallResult, ModelPort, TurnOpening } from "../src/engine/turns.js"
 import { parseScenario } from "../src/fixtures/scenario.js"
 import { profileFor } from "../src/profiles/index.js"
 import { folder } from "./client.js"
 
 class RecordingPort implements ModelPort {
   readonly log: string[] = []
-  call(): never {
-    throw new Error("not called")
+  call(request: ModelCallRequest): Promise<ModelCallResult> {
+    this.log.push(`call:${request.model ?? "launch"}`)
+    return Promise.resolve({ status: 200, complete: true, cut: false, text: "ok" })
   }
   credential(): Promise<string> {
     return Promise.resolve("k")
@@ -33,9 +34,9 @@ class Agent {
   readonly fromAgent = new PassThrough()
   readonly peer = new Peer(this.fromAgent, this.toAgent)
 
-  constructor(scenario: Json, model: ModelPort, signedIn = true) {
+  constructor(scenario: Json, model: ModelPort, signedIn = true, agent = "claude") {
     serve(
-      { profile: profileFor("claude"), scenario: parseScenario(scenario), assumeSignedIn: signedIn, env: { HOME: folder("home"), CLAUDE_CONFIG_DIR: folder("claude") }, exit: () => undefined, model },
+      { profile: profileFor(agent), scenario: parseScenario(scenario), assumeSignedIn: signedIn, env: { HOME: folder("home"), CLAUDE_CONFIG_DIR: folder("claude") }, exit: () => undefined, model },
       this.toAgent,
       this.fromAgent,
     )
@@ -45,6 +46,15 @@ class Agent {
     await this.peer.request("initialize", { protocolVersion: 1, clientCapabilities: {} }).result
     const opened = (await this.peer.request("session/new", { cwd: folder("cwd"), mcpServers: [] }).result) as JsonObject
     return String(opened["sessionId"])
+  }
+
+  readonly said: string[] = []
+
+  listen(): void {
+    this.peer.onNotification("session/update", (params) => {
+      const update = params["update"] as JsonObject
+      if (update["sessionUpdate"] === "agent_message_chunk") this.said.push(String((update["content"] as JsonObject)["text"]))
+    })
   }
 
   prompt(sessionId: string, text: string): Promise<Json> {
@@ -88,6 +98,7 @@ test("closing the session closes the port, so no background call outlives it", a
   const agent = new Agent(scenario, port)
   const id = await agent.session()
   await agent.prompt(id, "hello")
+  await new Promise((resolve) => setImmediate(resolve))
   await agent.peer.request("session/close", { sessionId: id }).result
   assert.deepEqual(port.log, ["turn:hello:launch", "ended", "close"])
 })
@@ -99,3 +110,16 @@ test("an injected port is not a credential: a signed-out agent still refuses the
   await assert.rejects(agent.prompt(id, "hello"), (error: RpcError) => /Authentication required/.test(error.message))
   assert.deepEqual(port.log, [])
 })
+
+for (const agent of ["codex", "antigravity"] as const) {
+  test(`${agent}: a model step and the turn ask for the model the session shows`, async () => {
+    const port = new RecordingPort()
+    const agentUnderTest = new Agent({ turns: [{ steps: [{ do: "model" }, { do: "text", chunks: ["${configuration.model}"] }, { do: "end" }] }] }, port, true, agent)
+    agentUnderTest.listen()
+    const id = await agentUnderTest.session()
+    await agentUnderTest.prompt(id, "go")
+    const shown = agentUnderTest.said.join("")
+    assert.notEqual(shown, "")
+    assert.deepEqual(port.log.filter((line) => !line.startsWith("ended")), [`turn:go:${shown}`, `call:${shown}`])
+  })
+}

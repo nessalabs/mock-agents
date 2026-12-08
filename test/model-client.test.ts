@@ -276,3 +276,36 @@ test("recordings folder holds one file per recorded case", () => {
   const names = readdirSync(recorded).map((file) => file.replace(/\.json$/, "")).sort()
   assert.deepEqual(names, Object.keys(recorder.CASES).sort())
 })
+
+test("threads sharing one process list /models once, even when a thread waiting on the listing is cancelled", async () => {
+  const gets: string[] = []
+  let release: () => void = () => undefined
+  const held = new Promise<void>((resolve) => (release = resolve))
+  const fake = (async (url: string | URL | Request) => {
+    const path = String(url)
+    if (path.includes("/models")) {
+      gets.push(path)
+      await held
+      return new Response(JSON.stringify({ models: [] }), { status: 200 })
+    }
+    const events = [
+      { type: "response.created", response: { id: "r" } },
+      { type: "response.completed", response: { id: "r", usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
+    ]
+    return new Response(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), { status: 200 })
+  }) as typeof fetch
+  const launch: ModelLaunch = { agent: "codex", api: "responses", baseUrl: "http://127.0.0.1:9/v1", helper: { command: "h", args: [], ttlMs: 1000 }, model: "m", env: {} }
+  const listing = { listing: null }
+  const options = { fetch: fake, backoffScale: 0, runHelper: () => Promise.resolve("k"), surface: "native" as const, listing }
+  const [a, b, c] = [createModelClient(launch, options), createModelClient(launch, options), createModelClient(launch, options)]
+  const first = a.turn("x", new AbortController().signal)
+  const stop = new AbortController()
+  const second = b.turn("x", stop.signal)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  stop.abort()
+  await assert.rejects(second)
+  release()
+  await first
+  await c.turn("x", new AbortController().signal)
+  assert.equal(gets.length, 2)
+})

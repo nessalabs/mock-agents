@@ -358,15 +358,23 @@ export class ModelClient implements ModelPort {
 
   private async listModels(signal: AbortSignal): Promise<void> {
     for (;;) {
-      const listing = this.listing.listing ?? (this.listing.listing = this.listTwice(signal))
+      const listing = this.listing.listing ?? this.startListing(signal)
       try {
         await abortable(listing, signal)
         return
       } catch (caught) {
-        if (this.listing.listing === listing) this.listing.listing = null
         if (signal.aborted || !(caught instanceof Cancelled)) throw caught
       }
     }
+  }
+
+  private startListing(signal: AbortSignal): Promise<void> {
+    const listing: Promise<void> = this.listTwice(signal).catch((caught: unknown) => {
+      if (this.listing.listing === listing) this.listing.listing = null
+      throw caught
+    })
+    this.listing.listing = listing
+    return listing
   }
 
   private async listTwice(signal: AbortSignal): Promise<void> {
