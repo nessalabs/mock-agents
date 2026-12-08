@@ -39,6 +39,27 @@ export function claudeSessionSettings(params: Json | undefined): Json | undefine
   return field(field(field(field(params, "_meta"), "claudeCode"), "options"), "settings")
 }
 
+export function claudeSessionPin(params: Json | undefined): string | undefined {
+  return text(field(field(field(field(params, "_meta"), "claudeCode"), "options"), "model"))
+}
+
+export function claudeArgvPin(argv: readonly string[]): string | undefined {
+  let found: string | undefined
+  argv.forEach((arg, at) => {
+    if (arg === "--model") found = argv[at + 1]
+    else if (arg.startsWith("--model=")) found = arg.slice("--model=".length)
+  })
+  return text(found)
+}
+
+export function claudeRunsModel(pin: string | undefined, env: NodeJS.ProcessEnv, settings: Json | undefined): string | undefined {
+  return pin ?? text(env["ANTHROPIC_MODEL"]) ?? text(field(settings, "model"))
+}
+
+export function claudeCliModel(named: string | undefined): string {
+  return named === undefined || named === "default" ? CLAUDE_MODEL : named
+}
+
 export function claudeArgvSettings(argv: readonly string[]): Json | undefined {
   let found: string | undefined
   argv.forEach((arg, at) => {
@@ -60,7 +81,7 @@ function positive(value: string | number | undefined, fallback: number): number 
   return Number.isFinite(n) && n > 0 ? n : fallback
 }
 
-export function claudeLaunch(env: NodeJS.ProcessEnv, settings: Json | undefined): ModelLaunch | null {
+export function claudeLaunch(env: NodeJS.ProcessEnv, settings: Json | undefined, pin?: string): ModelLaunch | null {
   const base = text(env["ANTHROPIC_BASE_URL"])
   const command = text(field(settings, "apiKeyHelper"))
   if (!command) return null
@@ -70,7 +91,7 @@ export function claudeLaunch(env: NodeJS.ProcessEnv, settings: Json | undefined)
     api: "anthropic",
     baseUrl: base.replace(/\/+$/, ""),
     helper: { command, args: null, ttlMs: positive(env["CLAUDE_CODE_API_KEY_HELPER_TTL_MS"], CLAUDE_HELPER_TTL_MS) },
-    model: text(field(settings, "model")) ?? text(env["ANTHROPIC_MODEL"]) ?? CLAUDE_MODEL,
+    model: claudeCliModel(claudeRunsModel(pin, env, settings)),
     env,
   }
 }
@@ -124,7 +145,11 @@ export interface LaunchSource {
 }
 
 export function modelLaunch(agent: string, source: LaunchSource): ModelLaunch | null {
-  if (agent === "claude") return claudeLaunch(source.env, source.argv ? claudeArgvSettings(source.argv) : claudeSessionSettings(source.sessionParams))
+  if (agent === "claude") {
+    return source.argv
+      ? claudeLaunch(source.env, claudeArgvSettings(source.argv), claudeArgvPin(source.argv))
+      : claudeLaunch(source.env, claudeSessionSettings(source.sessionParams), claudeSessionPin(source.sessionParams))
+  }
   if (agent === "codex") return codexLaunch(source.env)
   return null
 }

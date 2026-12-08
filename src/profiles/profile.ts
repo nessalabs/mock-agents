@@ -13,6 +13,13 @@ export interface ErrorFrame {
   readonly data?: Json
 }
 
+export interface ModelPick {
+  readonly added: readonly string[]
+  readonly asked?: string
+  readonly runs?: string
+  readonly fallback: string
+}
+
 export interface Profile {
   readonly agent: string
   readonly command: string
@@ -37,6 +44,7 @@ export interface Profile {
   readonly mcpCallMeta?: (id: string) => JsonObject
   readonly accountVariable?: string
   readonly modeIsModel?: boolean
+  readonly modelPick?: (params: JsonObject, env: NodeJS.ProcessEnv) => ModelPick
 }
 
 export const AUTH_REQUIRED: ErrorFrame = { code: -32000, message: "Authentication required" }

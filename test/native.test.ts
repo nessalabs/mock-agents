@@ -491,3 +491,39 @@ test("mock-claude's interrupt receipt names the queued prompt that will still ru
     child.kill()
   }
 })
+
+test("mock-claude's set_model default runs Claude Code's own default, as 2.1.257 does after setModel(default)", async () => {
+  const env = signedInHome("claude")
+  const scenario = scenarioFile({ turns: [{ steps: [{ do: "text", chunks: ["model=${configuration.model}"] }] }] })
+  const child = spawn(process.execPath, [cli("claude"), "--output-format", "stream-json", "--input-format", "stream-json", "--session-id=s1", "--model", "claude-opus-5-5"], {
+    env: { PATH: process.env["PATH"] ?? "", ...env, MOCK_AGENTS_SCENARIO: scenario },
+    cwd: folder("cwd"),
+    stdio: ["pipe", "pipe", "ignore"],
+  })
+  const frames: JsonObject[] = []
+  const { createInterface } = await import("node:readline")
+  if (!child.stdout || !child.stdin) throw new Error("no pipes")
+  createInterface({ input: child.stdout }).on("line", (line) => frames.push(JSON.parse(line) as JsonObject))
+  const send = (frame: Json): void => void child.stdin?.write(`${JSON.stringify(frame)}\n`)
+  const said = (): string[] => frames.flatMap((frame) => JSON.stringify(frame).match(/model=[^"\\]+/g) ?? [])
+  const until = async (count: number): Promise<void> => {
+    const deadline = Date.now() + 5000
+    while (frames.filter((frame) => frame["type"] === "result").length < count) {
+      if (Date.now() > deadline) throw new Error(`timed out; saw ${JSON.stringify(said())}`)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+  }
+  const user = (uuid: string): Json => ({ type: "user", uuid, session_id: "s1", parent_tool_use_id: null, message: { role: "user", content: [{ type: "text", text: "hi" }] } })
+  try {
+    send({ type: "control_request", request_id: "init", request: { subtype: "initialize", hooks: {} } })
+    send({ type: "control_request", request_id: "haiku", request: { subtype: "set_model", model: "haiku" } })
+    send(user("first"))
+    await until(1)
+    send({ type: "control_request", request_id: "default", request: { subtype: "set_model", model: "default" } })
+    send(user("second"))
+    await until(2)
+    assert.deepEqual([...new Set(said())], ["model=haiku", "model=claude-opus-5"])
+  } finally {
+    child.kill()
+  }
+})
