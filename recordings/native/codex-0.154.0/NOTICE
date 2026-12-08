@@ -1,0 +1,9 @@
+The files in this folder record what OpenAI Codex CLI 0.154.0 sent and
+received when run through codex-acp 1.12.0 against a local test endpoint:
+its frames on the app-server protocol and the HTTP requests it made. Codex is
+Copyright OpenAI and licensed under the Apache License, Version 2.0
+(https://github.com/openai/codex, https://www.apache.org/licenses/LICENSE-2.0).
+Session ids, local paths and ports are replaced, and credentials are kept only
+as short SHA-256 fingerprints. Re-record them when the pinned Codex changes:
+`node scripts/record-native/codex.mjs` and
+`node scripts/record-native/credentials.mjs codex`.

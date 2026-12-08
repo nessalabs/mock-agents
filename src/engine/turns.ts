@@ -66,7 +66,9 @@ export interface ModelCallResult {
 export interface ModelPort {
   call(request: ModelCallRequest, signal: AbortSignal): Promise<ModelCallResult>
   credential(signal: AbortSignal): Promise<string>
-  turn?(text: string, signal: AbortSignal): Promise<TurnOpening>
+  turn?(text: string, signal: AbortSignal, model?: string): Promise<TurnOpening>
+  ended?(): void
+  close?(): void
 }
 
 export type TurnOpening =
@@ -246,6 +248,7 @@ export class MockSession {
   opening: Opened["opening"] = "session/new"
   systemPrompt = ""
   readonly config = new Map<string, string>()
+  private readonly modelTurns = new Set<number>()
   readonly mcp: McpClients
   private readonly prompts = new Map<number, Pending>()
   private readonly aborts = new Map<number, AbortController>()
@@ -294,6 +297,7 @@ export class MockSession {
 
   async close(): Promise<void> {
     this.dispatch({ kind: "close" })
+    this.host.model?.close?.()
     await this.mcp.stop()
   }
 
@@ -378,7 +382,16 @@ export class MockSession {
     }
   }
 
+  private chosenModel(): string | undefined {
+    const model = (this.host.configuration?.(this) ?? { model: this.config.get("model") ?? "" })["model"]
+    return typeof model !== "string" || model === "" || model === "default" ? undefined : model
+  }
+
   private settle(turn: number, outcome: Outcome): void {
+    const opened = this.modelTurns.delete(turn)
+    if (opened && (outcome.kind === "failed" || (outcome.kind === "stopped" && outcome.reason !== "cancelled"))) setImmediate(() => {
+        if (this.current() === undefined) this.host.model?.ended?.()
+      })
     const usage = this.usages.get(turn)
     const failure = this.failures.get(turn)
     this.prompts.delete(turn)
@@ -445,7 +458,9 @@ export class MockSession {
       if (login) throw new TurnFailure(login)
       const context: TurnContext = { saved: await this.facts(pending, steps, signal), lastMessage: undefined, usage: [] }
       if (signal.aborted) throw new TurnCancelled()
-      const opening = await this.host.model?.turn?.(pending.text, signal)
+      const opened = this.host.model?.turn?.(pending.text, signal, this.chosenModel())
+      if (opened) this.modelTurns.add(turn)
+      const opening = await opened
       if (signal.aborted) throw new TurnCancelled()
       if (opening && "failure" in opening) throw new TurnFailure(opening.failure)
       if (opening && "ended" in opening) {
@@ -753,12 +768,7 @@ export class MockSession {
     const model = this.host.model
     if (!model) throw new TurnFailure({ kind: "fail", message: NO_MODEL })
     const calls = current.calls ?? 1
-    const configured = context.saved["configuration"]
-    const chosen =
-      current.model ??
-      (typeof configured === "object" && configured !== null && !Array.isArray(configured) && typeof configured["model"] === "string" && configured["model"] !== ""
-        ? configured["model"]
-        : undefined)
+    const chosen = current.model ?? this.chosenModel()
     const request: ModelCallRequest = {
       text: asText(filled(current.text ?? "${prompt.text}", context.saved)),
       ...(chosen !== undefined ? { model: chosen } : {}),

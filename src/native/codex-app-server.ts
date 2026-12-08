@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { AgentContext, type AgentOptions, hostOptions } from "../engine/agent.js"
+import { type ModelListing, codexHome } from "../model/index.js"
+import { AgentContext, type AgentOptions, type ModelEndpoint, hostOptions, launchedModel, modelHost, modelEndpoint } from "../engine/agent.js"
 import { type Json, type JsonObject, Peer, RpcError } from "../engine/jsonrpc.js"
 import { unifiedDiff } from "../engine/diff.js"
 import { type McpServer } from "../engine/mcp.js"
@@ -392,16 +393,20 @@ export class CodexAppServer {
   private readonly threads = new Map<string, ThreadState>()
   private readonly home: string
   private readonly defaultModel: string
+  private readonly listing: ModelListing = { listing: null }
+  private readonly endpoint: ModelEndpoint
 
   constructor(
     private readonly peer: Peer,
     private readonly options: AgentOptions,
   ) {
     this.context = new AgentContext(options)
-    this.home = options.env["CODEX_HOME"] || join(options.env["HOME"] || homedir(), ".codex")
+    this.endpoint = modelEndpoint(options, {})
+    this.home = codexHome(options.env)
     const models = this.recording.result("model/list")["data"]
     const listed = Array.isArray(models) ? models.map(object) : []
-    this.defaultModel = String((listed.find((model) => model["isDefault"] === true) ?? listed[0] ?? {})["id"] ?? "gpt-6-astra")
+    const launched = this.endpoint && "launch" in this.endpoint ? this.endpoint.launch.model : undefined
+    this.defaultModel = launched ?? String((listed.find((model) => model["isDefault"] === true) ?? listed[0] ?? {})["id"] ?? "gpt-6-astra")
     const handle = (method: string, run: (params: JsonObject) => Promise<Json> | Json): void => peer.handle(method, run)
     handle("initialize", () => this.recording.result("initialize"))
     handle("account/read", () => this.account())
@@ -441,6 +446,7 @@ export class CodexAppServer {
   }
 
   private account(): Json {
+    if (this.endpoint && "launch" in this.endpoint) return { account: null, requiresOpenaiAuth: false }
     const login = this.context.login()
     if (login.kind === "signed-in" || login.kind === "expired") {
       const account =
@@ -456,13 +462,18 @@ export class CodexAppServer {
     const existing = this.threads.get(id)
     if (!existing) {
       const wire = new CodexWire(this.peer, id, cwd)
+      const launched = launchedModel(this.context, this.options, this.endpoint, {
+        surface: "native",
+        listing: this.listing,
+        role: params["ephemeral"] === true ? "background" : "turn",
+      })
       const host: TurnHost = {
         queue: "refuse",
         steps: (text) => this.context.steps(text),
-        loginFailure: () => this.context.loginFailure(),
         fullAccess: () => this.threads.get(id)?.fullAccess ?? false,
         exit: (code) => this.exit(code),
         ...hostOptions(this.options.profile, this.options),
+        ...modelHost(launched),
       }
       const session = new MockSession(id, cwd, serversFrom(object(params["config"])), host, wire)
       this.threads.set(id, { id, session, wire, fullAccess: false, subscribed: false })
@@ -496,6 +507,7 @@ export class CodexAppServer {
       return { turn: { id: thread.wire.turnId(running), items: [], itemsView: "notLoaded", status: "inProgress", error: null, startedAt: null, completedAt: null, durationMs: null } }
     }
     thread.fullAccess = params["approvalPolicy"] === "never"
+    if (typeof params["model"] === "string" && params["model"] !== "") thread.session.config.set("model", params["model"])
     const turnId = thread.wire.nextTurnId()
     thread.session.prompt(text)
     return { turn: { id: turnId, items: [], itemsView: "notLoaded", status: "inProgress", error: null, startedAt: null, completedAt: null, durationMs: null } }
