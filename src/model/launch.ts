@@ -56,6 +56,10 @@ export function claudeRunsModel(pin: string | undefined, env: NodeJS.ProcessEnv,
   return pin ?? text(env["ANTHROPIC_MODEL"]) ?? text(field(settings, "model"))
 }
 
+export function claudeCliModel(named: string | undefined): string {
+  return named === undefined || named === "default" ? CLAUDE_MODEL : named
+}
+
 export function claudeArgvSettings(argv: readonly string[]): Json | undefined {
   let found: string | undefined
   argv.forEach((arg, at) => {
@@ -87,7 +91,7 @@ export function claudeLaunch(env: NodeJS.ProcessEnv, settings: Json | undefined,
     api: "anthropic",
     baseUrl: base.replace(/\/+$/, ""),
     helper: { command, args: null, ttlMs: positive(env["CLAUDE_CODE_API_KEY_HELPER_TTL_MS"], CLAUDE_HELPER_TTL_MS) },
-    model: claudeRunsModel(pin, env, settings) ?? CLAUDE_MODEL,
+    model: claudeCliModel(claudeRunsModel(pin, env, settings)),
     env,
   }
 }

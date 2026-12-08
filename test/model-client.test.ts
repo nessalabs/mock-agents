@@ -181,6 +181,8 @@ test("launch: the Claude CLI runs its pinned model, then ANTHROPIC_MODEL, then s
   const argv = ["--model", "claude-opus-5-5", "--settings", '{"apiKeyHelper":"helper","model":"claude-unlisted-9"}']
   assert.equal(modelLaunch("claude", { env: { ...env, ANTHROPIC_MODEL: "sonnet" }, argv })?.model, "claude-opus-5-5")
   assert.equal(modelLaunch("claude", { env, argv: ["--settings", '{"apiKeyHelper":"helper"}'] })?.model, "claude-opus-5")
+  assert.equal(modelLaunch("claude", { env: { ...env, ANTHROPIC_MODEL: "sonnet" }, argv: ["--model", "default", "--settings", '{"apiKeyHelper":"helper"}'] })?.model, "claude-opus-5")
+  assert.equal(modelLaunch("claude", { env: { ...env, ANTHROPIC_MODEL: "default" }, sessionParams: options({}) })?.model, "claude-opus-5")
 })
 
 test("launch: Codex reads its config.toml provider and auth command, and nothing else", () => {
