@@ -172,6 +172,17 @@ test("launch: Claude reads ANTHROPIC_BASE_URL with the session's apiKeyHelper, o
   assert.equal(modelLaunch("claude", { env: { ...env, ANTHROPIC_API_KEY: "leaked" }, sessionParams: {} }), null, "a key in the environment is not a credential")
 })
 
+test("launch: the Claude CLI runs its pinned model, then ANTHROPIC_MODEL, then settings.model, as Claude Code 2.1.257 does", () => {
+  const env = { ANTHROPIC_BASE_URL: "http://127.0.0.1:9/anthropic" }
+  const options = (extra: JsonObject) => ({ _meta: { claudeCode: { options: { ...extra, settings: { apiKeyHelper: "helper", model: "claude-unlisted-9" } } } } })
+  assert.equal(modelLaunch("claude", { env: { ...env, ANTHROPIC_MODEL: "sonnet" }, sessionParams: options({ model: "claude-opus-5-5" }) })?.model, "claude-opus-5-5")
+  assert.equal(modelLaunch("claude", { env: { ...env, ANTHROPIC_MODEL: "sonnet" }, sessionParams: options({}) })?.model, "sonnet")
+  assert.equal(modelLaunch("claude", { env, sessionParams: options({}) })?.model, "claude-unlisted-9")
+  const argv = ["--model", "claude-opus-5-5", "--settings", '{"apiKeyHelper":"helper","model":"claude-unlisted-9"}']
+  assert.equal(modelLaunch("claude", { env: { ...env, ANTHROPIC_MODEL: "sonnet" }, argv })?.model, "claude-opus-5-5")
+  assert.equal(modelLaunch("claude", { env, argv: ["--settings", '{"apiKeyHelper":"helper"}'] })?.model, "claude-opus-5")
+})
+
 test("launch: Codex reads its config.toml provider and auth command, and nothing else", () => {
   const dir = scratch()
   try {

@@ -506,7 +506,8 @@ export class MockAgent {
     const added = pick?.added ?? []
     const offered = this.baseModelOption(session)
     const shown = pick?.asked !== undefined && offered && choiceValues(this.withAddedModels(offered, added)).includes(pick.asked) ? pick.asked : undefined
-    const live: Live = { session, wire, addedModels: added, ...(shown ? { shownModel: shown } : {}), ...(pick?.runs ? { runsModel: pick.runs } : {}) }
+    const runs = opening !== "session/new" && shown !== undefined ? shown : pick?.runs
+    const live: Live = { session, wire, addedModels: added, ...(shown ? { shownModel: shown } : {}), ...(runs ? { runsModel: runs } : {}) }
     this.sessions.set(id, live)
     return live
   }

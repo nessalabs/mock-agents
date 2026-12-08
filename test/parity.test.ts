@@ -402,7 +402,7 @@ test("the quokka agent is a plain ACP agent with no config options", async () =>
   await client.stop()
 })
 
-async function claudeTurnModel(env: NodeJS.ProcessEnv, options: JsonObject, picked?: string): Promise<string | undefined> {
+async function claudeTurnModel(env: NodeJS.ProcessEnv, options: JsonObject, picked?: string, opening = "session/new"): Promise<string | undefined> {
   const toAgent = new PassThrough()
   const fromAgent = new PassThrough()
   const peer = new Peer(fromAgent, toAgent)
@@ -421,8 +421,10 @@ async function claudeTurnModel(env: NodeJS.ProcessEnv, options: JsonObject, pick
     fromAgent,
   )
   await peer.request("initialize", { protocolVersion: 1, clientCapabilities: {} }).result
-  const opened = (await peer.request("session/new", { cwd: folder("cwd"), mcpServers: [], _meta: { claudeCode: { options } } }).result) as JsonObject
-  const sessionId = String(opened["sessionId"])
+  const asked = { cwd: folder("cwd"), mcpServers: [], _meta: { claudeCode: { options } } }
+  const opened = opening === "session/new" ? ((await peer.request("session/new", asked).result) as JsonObject) : undefined
+  const sessionId = opened ? String(opened["sessionId"]) : "resumed-elsewhere"
+  if (!opened) await peer.request(opening, { ...asked, sessionId }).result
   if (picked !== undefined) await peer.request("session/set_config_option", { sessionId, configId: "model", value: picked }).result
   await peer.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "hi" }] }).result
   return models[0]
@@ -435,6 +437,8 @@ test("mock-claude runs the turn on the model the real Claude Code 2.1.257 sends,
   assert.equal(await claudeTurnModel({}, { settings: { model: "haiku" } }), "haiku")
   assert.equal(await claudeTurnModel({ ANTHROPIC_MODEL: "sonnet" }, { model: "claude-opus-5-5" }, "haiku"), "haiku")
   assert.equal(await claudeTurnModel({}, {}), undefined)
+  assert.equal(await claudeTurnModel({ ANTHROPIC_MODEL: "sonnet" }, { model: "claude-opus-5-5" }, undefined, "session/resume"), "sonnet")
+  assert.equal(await claudeTurnModel({ ANTHROPIC_MODEL: "claude-unlisted-9" }, { model: "claude-opus-5-5" }, undefined, "session/resume"), "claude-opus-5-5")
 })
 
 class InProcess {
