@@ -528,23 +528,32 @@ test("mock-claude's set_model default runs Claude Code's own default, as 2.1.257
   }
 })
 
-test("mock-codex offers the same modes as codex-acp 1.12.0 on every platform", async () => {
+test("mock-codex offers the same modes as codex-acp 1.12.0, which has no platform filter, and refuses the same unknown ones", async () => {
   const opened = async (route: Route): Promise<JsonObject> => {
     const child = launch("codex", route, scenarioFile({ turns: [{ steps: [{ do: "text", chunks: ["ok"] }] }] }), signedInHome("codex"))
     if (!child.stdout || !child.stdin) throw new Error("no pipes")
     const peer = new Peer(child.stdout, child.stdin)
     try {
       await peer.request("initialize", { protocolVersion: 1, clientCapabilities: {} }).result
-      return (await peer.request("session/new", { cwd: folder("cwd"), mcpServers: [] }).result) as JsonObject
+      const result = (await peer.request("session/new", { cwd: folder("cwd"), mcpServers: [] }).result) as JsonObject
+      const sessionId = String(result["sessionId"])
+      const refusals = await Promise.all([
+        peer.request("session/set_mode", { sessionId, modeId: "auto" }).result.then(() => "accepted", failureOf),
+        peer.request("session/set_config_option", { sessionId, configId: "mode", value: "auto" }).result.then(() => "accepted", failureOf),
+        peer.request("session/set_config_option", { sessionId, configId: "mode", value: 5 }).result.then(() => "accepted", failureOf),
+      ])
+      return { ...result, refusals }
     } finally {
       child.kill()
     }
   }
   const modesOf = (result: JsonObject): Json => ({
+    refusals: ((result["refusals"] ?? []) as string[]).map((refusal) => refusal.split(" ").slice(0, 4).join(" ")),
     modes: result["modes"] ?? null,
     option: (result["configOptions"] as JsonObject[]).find((option) => option["id"] === "mode") ?? null,
   })
   const real = modesOf(await opened("native"))
   assert.deepEqual(modesOf(await opened("direct")), real)
   assert.deepEqual(((real as JsonObject)["modes"] as JsonObject)["currentModeId"], "agent")
+  assert.deepEqual((real as JsonObject)["refusals"], ["error -32602 Invalid params", "error -32602 Invalid params", "error -32602 Invalid params"])
 })

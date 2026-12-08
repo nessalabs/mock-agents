@@ -21,6 +21,7 @@ export const codex: Profile = {
   steering: { idle: "start-turn", asking: "inject" },
   sessionNewNeedsLogin: true,
   fullAccessMode: "agent-full-access",
+  refusesUnknownMode: true,
   mcpHandshake: mcpHandshake("codex"),
   accountVariable: "CODEX_HOME",
   initialize: () => clone(resultOf(frames, 1)),

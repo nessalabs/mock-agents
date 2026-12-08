@@ -30,6 +30,7 @@ export interface Profile {
   readonly steering?: SteeringPolicy
   readonly sessionNewNeedsLogin: boolean
   readonly fullAccessMode: string | null
+  readonly refusesUnknownMode?: boolean
   initialize(): JsonObject
   authStatus(login: LoginState): JsonObject | null
   sessionNew(sessionId: string, cwd: string): JsonObject
