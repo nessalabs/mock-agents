@@ -145,7 +145,7 @@ export function helperScript(dir, kind, log) {
     fail: 'echo "helper broke" >&2\nexit 3',
     empty: "exit 0",
     fixed: 'echo "key-fixed"',
-  }[kind] ?? 'n=$(wc -l < "$HELPER_LOG" 2>/dev/null || echo 0)\necho "key-$n"'
+  }[kind] ?? 'n=$(wc -l < "$HELPER_LOG" 2>/dev/null || echo 0)\necho "key-$(echo $n)-$$"'
   writeFileSync(path, `#!/bin/sh\necho "$*" >> "$HELPER_LOG"\n${body}\n`)
   chmodSync(path, 0o755)
   writeFileSync(log, "")
