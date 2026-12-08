@@ -122,8 +122,13 @@ and only once the turn has started its steps: a cancel that arrives while the
 turn is still reading its scenario or its facts, or opening the model, plays
 nothing after it.
 
-Under native `mock-codex`, items a turn sends after its cancel carry that
-turn's id: the wire keeps a turn's id until the turn can no longer act.
+Over ACP and under native `mock-codex`, a late turn's updates go out as it
+plays them, so they can fall between the next turn's updates; under
+`mock-codex` they carry the cancelled turn's id, which the wire keeps until
+the turn can no longer act, and an item still open then is completed.
+Native `mock-claude`'s stream has no message ids, so a late turn's frames
+there are whole messages sent only between turns: while a turn runs they
+wait, and go out after its result.
 
 The rest of the attacks the plan lists are tool calls a scenario already
 makes: thread tools from a helper turn, `times` 9 or more, another person's

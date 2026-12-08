@@ -143,19 +143,13 @@ class ClaudeWire implements TurnWire {
   private closeMessage(turn: number, stopReason: "tool_use" | "end_turn" | null): void {
     if (!this.streams.has(turn)) return
     this.streams.delete(turn)
-    if (stopReason !== null) {
-      this.event({ type: "message_delta", delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: 5 } })
-      this.event({ type: "message_stop" })
-    }
-    if (!this.streaming()) for (const run of this.held.splice(0)) run()
-  }
-
-  private streaming(): boolean {
-    return [...this.streams.keys()].some((turn) => !this.over.has(turn))
+    if (stopReason === null) return
+    this.event({ type: "message_delta", delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: 5 } })
+    this.event({ type: "message_stop" })
   }
 
   private whenQuiet(run: () => void): void {
-    if (this.streaming()) this.held.push(run)
+    if (this.began.size > 0) this.held.push(run)
     else run()
   }
 
@@ -409,6 +403,7 @@ class ClaudeWire implements TurnWire {
     this.uuids.delete(turn)
     this.began.delete(turn)
     this.frame({ type: "system", subtype: "session_state_changed", state: "idle" })
+    if (this.began.size === 0) for (const run of this.held.splice(0)) run()
   }
 
   private failure(turn: number, failure: Failure): void {

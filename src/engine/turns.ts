@@ -266,6 +266,7 @@ export class MockSession {
   private readonly contexts = new Map<number, TurnContext>()
   private readonly plans = new Map<number, readonly Step[]>()
   private readonly rogues = new Map<number, AbortController>()
+  private readonly owed = new Set<number>()
   private lastReview: ReviewIds | undefined
   private openReview: { readonly turn: number; readonly step: PermissionStep } | undefined
 
@@ -349,7 +350,8 @@ export class MockSession {
         return
       case "settle":
         this.settle(effect.turn, effect.outcome)
-        if (!this.state.granted.includes(effect.turn)) this.wire.released?.(effect.turn)
+        this.owed.add(effect.turn)
+        if (!this.state.granted.includes(effect.turn)) this.release(effect.turn)
         return
       case "asked":
       case "resume":
@@ -445,15 +447,18 @@ export class MockSession {
     if (!mayAct(this.state, turn)) throw new TurnCancelled()
   }
 
+  private release(turn: number): void {
+    if (this.owed.delete(turn)) this.wire.released?.(turn)
+  }
+
   private unleash(turn: number, context: TurnContext): void {
     this.contexts.delete(turn)
     const plan = this.plans.get(turn) ?? []
     this.plans.delete(turn)
-    const granted = this.state.granted.includes(turn)
     const effects = this.dispatch({ kind: "rogue-start", turn })
     if (!effects.some((effect) => effect.kind === "rogue")) {
       this.dispatch({ kind: "rogue-done", turn })
-      if (granted) this.wire.released?.(turn)
+      this.release(turn)
       return
     }
     const stop = new AbortController()
@@ -464,7 +469,7 @@ export class MockSession {
       .finally(() => {
         this.rogues.delete(turn)
         this.dispatch({ kind: "rogue-done", turn })
-        this.wire.released?.(turn)
+        this.release(turn)
       })
   }
 

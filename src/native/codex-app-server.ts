@@ -102,7 +102,7 @@ interface ThreadState {
   subscribed: boolean
 }
 
-class CodexWire implements TurnWire {
+export class CodexWire implements TurnWire {
   private readonly turnIds = new Map<number, string>()
   private readonly startedAt = new Map<number, number>()
   private readonly items = new Map<number, JsonObject[]>()

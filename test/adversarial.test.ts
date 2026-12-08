@@ -288,63 +288,91 @@ test("callAfterCancel: a pause the late turn plays asks the client nothing, even
   await setup.client.stop()
 })
 
-test("callAfterCancel under native mock-claude: late messages never land inside the next turn's message", async () => {
-  const scenario = {
-    turns: [
-      { when: "next", steps: [{ do: "text", chunks: ["n1", "n2", "n3", "n4"], delayMs: 40 }, { do: "end" }] },
-      {
-        steps: [
-          { do: "text", chunks: ["before"] },
-          { do: "wait-cancel" },
-          { do: "pause", ms: 50 },
-          { do: "text", chunks: ["late one"] },
-          { do: "tool", title: "Late tool" },
-          { do: "pause", ms: 30 },
-          { do: "text", chunks: ["late two"] },
-        ],
-      },
-    ],
-  }
+function nativeClaude(scenario: Json, adversarial: Json): { frames: JsonObject[]; send: (frame: Json) => void; stop: () => void } {
   const control = folder("control")
-  writeFileSync(join(control, "faults.json"), JSON.stringify({ adversarial: { callAfterCancel: true } }))
+  writeFileSync(join(control, "faults.json"), JSON.stringify({ adversarial }))
   const child = spawn(process.execPath, [cli("claude"), "--output-format", "stream-json", "--input-format", "stream-json", "--session-id=s1"], {
     env: { ...process.env, MOCK_AGENTS_SCENARIO: scenarioFile(scenario), MOCK_AGENTS_CONTROL: control, MOCK_AGENTS_ASSUME_SIGNED_IN: "1" },
     cwd: folder("cwd"),
     stdio: ["pipe", "pipe", "inherit"],
   })
-  try {
-    if (!child.stdout || !child.stdin) throw new Error("no pipes")
-    const frames: JsonObject[] = []
-    const { createInterface } = await import("node:readline")
-    createInterface({ input: child.stdout }).on("line", (line) => frames.push(JSON.parse(line) as JsonObject))
-    const send = (frame: Json): void => void child.stdin?.write(`${JSON.stringify(frame)}\n`)
-    const user = (uuid: string, text: string): Json => ({ type: "user", uuid, session_id: "s1", parent_tool_use_id: null, message: { role: "user", content: [{ type: "text", text }] } })
-    const results = (): number => frames.filter((frame) => frame["type"] === "result").length
-    const deltas = (): string => frames.map((frame) => JSON.stringify(frame)).join("\n")
-    send({ type: "control_request", request_id: "init", request: { subtype: "initialize", hooks: {} } })
-    send(user("first", "go"))
-    await until(() => deltas().includes('"before"'), "the first message")
-    send({ type: "control_request", request_id: "stop", request: { subtype: "interrupt" } })
-    await until(() => results() === 1, "the cancelled turn's result")
-    send(user("second", "next"))
-    await until(() => results() === 2 && deltas().includes("late two"), "the next turn and the late messages")
-    const events = frames
-      .filter((frame) => frame["type"] === "stream_event" || frame["type"] === "result")
-      .map((frame) => (frame["type"] === "result" ? "result" : String((frame["event"] as JsonObject)["type"])))
-    let open = 0
-    for (const event of events) {
-      if (event === "result") open = 0
-      if (event === "message_start") {
-        assert.equal(open, 0, `a message starts inside another: ${events.join(" ")}`)
-        open = 1
-      }
-      if (event === "message_stop") open = 0
+  if (!child.stdout || !child.stdin) throw new Error("no pipes")
+  const frames: JsonObject[] = []
+  let buffered = ""
+  child.stdout.on("data", (chunk: Buffer) => {
+    buffered += chunk.toString("utf8")
+    const lines = buffered.split("\n")
+    buffered = lines.pop() ?? ""
+    for (const line of lines) if (line.trim() !== "") frames.push(JSON.parse(line) as JsonObject)
+  })
+  return { frames, send: (frame) => void child.stdin?.write(`${JSON.stringify(frame)}\n`), stop: () => void child.kill() }
+}
+
+const claudeUser = (uuid: string, text: string): Json => ({ type: "user", uuid, session_id: "s1", parent_tool_use_id: null, message: { role: "user", content: [{ type: "text", text }] } })
+
+function messagesNest(frames: readonly JsonObject[]): string[] {
+  const events = frames
+    .filter((frame) => frame["type"] === "stream_event" || frame["type"] === "result")
+    .map((frame) => (frame["type"] === "result" ? "result" : String((frame["event"] as JsonObject)["type"])))
+  const wrong: string[] = []
+  let open = false
+  for (const [at, event] of events.entries()) {
+    if (event === "result") open = false
+    if (event === "message_start") {
+      if (open) wrong.push(`message_start at ${at} inside another: ${events.join(" ")}`)
+      open = true
     }
-    const last = frames.filter((frame) => frame["type"] === "result").at(-1) as JsonObject
-    assert.equal(last["result"], "n1n2n3n4")
-    assert.ok(deltas().includes("late one"))
-  } finally {
-    child.kill()
+    if (event === "message_stop") open = false
+  }
+  return wrong
+}
+
+const lateClaude = (next: Json[]): Json => ({
+  turns: [
+    { when: "next", steps: next },
+    {
+      steps: [
+        { do: "text", chunks: ["before"] },
+        { do: "wait-cancel" },
+        { do: "pause", ms: 50 },
+        { do: "text", chunks: ["late one"] },
+        { do: "tool", title: "Late tool" },
+        { do: "pause", ms: 30 },
+        { do: "text", chunks: ["late two"] },
+      ],
+    },
+  ],
+})
+
+test("callAfterCancel under native mock-claude: late messages go out between turns, never inside the next turn", async () => {
+  for (const interrupted of [false, true]) {
+    const claude = nativeClaude(lateClaude([{ do: "text", chunks: ["n1", "n2", "n3", "n4", "n5", "n6"], delayMs: 40 }, { do: "end" }]), { callAfterCancel: true })
+    try {
+      const all = (): string => claude.frames.map((frame) => JSON.stringify(frame)).join("\n")
+      const results = (): JsonObject[] => claude.frames.filter((frame) => frame["type"] === "result")
+      claude.send({ type: "control_request", request_id: "init", request: { subtype: "initialize", hooks: {} } })
+      claude.send(claudeUser("first", "go"))
+      await until(() => all().includes('"before"'), "the first message")
+      claude.send({ type: "control_request", request_id: "stop", request: { subtype: "interrupt" } })
+      await until(() => results().length === 1, "the cancelled turn's result")
+      claude.send(claudeUser("second", "next"))
+      if (interrupted) {
+        await until(() => all().includes('"n3"'), "the next turn streaming")
+        await quiet(60)
+        claude.send({ type: "control_request", request_id: "stop2", request: { subtype: "interrupt" } })
+      }
+      await until(() => results().length === 2 && all().includes("late two"), "the next turn and the late messages")
+      assert.deepEqual(messagesNest(claude.frames), [])
+      const secondResult = claude.frames.indexOf(results()[1] as JsonObject)
+      const lateAt = claude.frames.findIndex((frame) => JSON.stringify(frame).includes("late one"))
+      const nextStarted = claude.frames.findIndex((frame) => JSON.stringify(frame).includes('"n1"'))
+      assert.ok(lateAt < nextStarted || lateAt > secondResult, "late frames fall between turns")
+      if (!interrupted) assert.equal(results()[1]?.["result"], "n1n2n3n4n5n6")
+      const lateStops = claude.frames.filter((frame) => frame["type"] === "stream_event" && (frame["event"] as JsonObject)["type"] === "message_stop").length
+      assert.ok(lateStops >= 3, "each late message is stopped")
+    } finally {
+      claude.stop()
+    }
   }
 })
 

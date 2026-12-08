@@ -126,7 +126,10 @@ whether it may, in two lists, `granted` and `rogue`:
   starts no child the session holds (a foreground `run` it plays is its own
   process, stopped at close), opens no ask, and changes no other turn.
 - The wire forgets a turn (`released`) once it can no longer act: at its
-  settle, or, for a granted turn, when it is done going on or is stopped.
+  settle, or, for a turn granted at its settle, when it is done going on, is
+  stopped, or turns out not to go on (a close took the grant). The session
+  owes each settled turn exactly one release and keeps that debt in one set
+  (`test/release.test.ts`).
 - A close stops every turn going on, and grants nothing after.
 
 ## Steering
