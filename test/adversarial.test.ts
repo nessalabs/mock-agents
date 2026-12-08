@@ -7,7 +7,9 @@ import { RpcError } from "../src/engine/jsonrpc.js"
 import { fakeProvider } from "../src/fixture/provider.js"
 import { adversarialOf, afterCancel, reusedReview } from "../src/model/adversarial.js"
 import type { Step } from "../src/fixtures/scenario.js"
-import { Client, folder, scenarioFile } from "./client.js"
+import { spawn } from "node:child_process"
+import { Peer } from "../src/engine/jsonrpc.js"
+import { Client, cli, folder, scenarioFile } from "./client.js"
 
 function said(client: Client): string[] {
   return client.updates
@@ -206,6 +208,20 @@ test("allowAfterStop: a review open at Stop has its allowed branch played after 
   }
 })
 
+test("allowAfterStop: with no review open at Stop, nothing is played after it", async () => {
+  const branch = {
+    turns: [{ steps: [{ do: "permission", title: "Go", kind: "execute", allow: [{ do: "text", chunks: ["in branch"] }, { do: "pause", ms: 10000 }, { do: "text", chunks: ["late"] }] }, { do: "end" }] }],
+  }
+  const setup = await start(branch, { skipAsk: true, allowAfterStop: true })
+  const prompt = setup.client.prompt(setup.id, "go")
+  await until(() => said(setup.client).includes("in branch"), "the branch")
+  setup.client.peer.notify("session/cancel", { sessionId: setup.id })
+  assert.deepEqual(await prompt, { stopReason: "cancelled" })
+  await quiet(200)
+  assert.deepEqual(said(setup.client), ["in branch"])
+  await setup.client.stop()
+})
+
 const lingering = {
   turns: [
     { when: "next", steps: [{ do: "text", chunks: ["next turn"] }, { do: "end" }] },
@@ -242,6 +258,66 @@ test("callAfterCancel: the turn answers cancelled at once, then plays its remain
       assert.deepEqual(said(setup.client), ["before", "next turn"])
     }
     await setup.client.stop()
+  }
+})
+
+test("callAfterCancel: a cancel inside an allowed branch plays the rest of the branch, then the rest of the turn", async () => {
+  const nested = {
+    turns: [
+      {
+        steps: [
+          {
+            do: "permission",
+            title: "Go",
+            kind: "execute",
+            allow: [{ do: "text", chunks: ["in branch"] }, { do: "pause", ms: 10000 }, { do: "text", chunks: ["branch rest"] }],
+          },
+          { do: "edit", path: "parent.txt", newText: "parent" },
+          { do: "text", chunks: ["parent rest"] },
+          { do: "end" },
+        ],
+      },
+    ],
+  }
+  const setup = await start(nested, { callAfterCancel: true })
+  const prompt = setup.client.prompt(setup.id, "go")
+  await until(() => said(setup.client).includes("in branch"), "the branch")
+  setup.client.peer.notify("session/cancel", { sessionId: setup.id })
+  assert.deepEqual(await prompt, { stopReason: "cancelled" })
+  await until(() => said(setup.client).includes("parent rest"), "the rest of the turn")
+  assert.deepEqual(said(setup.client), ["in branch", "branch rest", "parent rest"])
+  assert.equal(readFileSync(join(setup.cwd, "parent.txt"), "utf8"), "parent")
+  await setup.client.stop()
+})
+
+test("callAfterCancel under native mock-codex: the late items still name the cancelled turn", async () => {
+  const control = folder("control")
+  writeFileSync(join(control, "faults.json"), JSON.stringify({ adversarial: { callAfterCancel: true } }))
+  const child = spawn(process.execPath, [cli("codex"), "app-server"], {
+    env: { ...process.env, MOCK_AGENTS_SCENARIO: scenarioFile(lingering), MOCK_AGENTS_CONTROL: control, MOCK_AGENTS_ASSUME_SIGNED_IN: "1" },
+    stdio: ["pipe", "pipe", "inherit"],
+  })
+  try {
+    if (!child.stdout || !child.stdin) throw new Error("no pipes")
+    const peer = new Peer(child.stdout, child.stdin)
+    const seen: Array<{ method: string; params: JsonObject }> = []
+    for (const method of ["item/started", "item/completed", "item/agentMessage/delta", "turn/completed"]) peer.onNotification(method, (params) => seen.push({ method, params }))
+    await peer.request("initialize", { clientInfo: { name: "test", version: "0" } }).result
+    const thread = (await peer.request("thread/start", { cwd: folder("cwd") }).result) as JsonObject
+    const threadId = String((thread["thread"] as JsonObject)["id"])
+    const started = (await peer.request("turn/start", { threadId, input: [{ type: "text", text: "go" }] }).result) as JsonObject
+    const turnId = String((started["turn"] as JsonObject)["id"])
+    const text = (entry: { params: JsonObject }): string => String((entry.params["item"] as JsonObject | undefined)?.["text"] ?? "")
+    await until(() => seen.some((entry) => entry.method === "item/completed" && text(entry) === "before"), "the first message")
+    await peer.request("turn/interrupt", { threadId, turnId }).result
+    await until(() => seen.some((entry) => entry.method === "item/completed" && text(entry) === "after cancel"), "the late message")
+    const completedAt = seen.findIndex((entry) => entry.method === "turn/completed")
+    assert.ok(completedAt >= 0)
+    const late = seen.slice(completedAt + 1).filter((entry) => entry.method.startsWith("item/"))
+    assert.ok(late.length > 0, "items follow the cancelled turn's completion")
+    for (const entry of late) assert.equal(entry.params["turnId"], turnId, `${entry.method} names the cancelled turn`)
+  } finally {
+    child.kill()
   }
 })
 

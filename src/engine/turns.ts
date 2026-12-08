@@ -121,6 +121,7 @@ export interface TurnWire {
   answered(turn: number, id: string, permission: PermissionStep, answer: Answer): Finished
   withdraw(handle: number): void
   settled(turn: number, settled: Settled): void
+  released?(turn: number): void
 }
 
 export interface TurnHost {
@@ -149,7 +150,6 @@ interface TurnContext {
   lastMessage: string | undefined
   readonly usage: JsonObject[]
   rest: readonly Step[]
-  asking: PermissionStep | undefined
 }
 
 interface Pending {
@@ -267,6 +267,7 @@ export class MockSession {
   private readonly plans = new Map<number, readonly Step[]>()
   private readonly rogues = new Map<number, AbortController>()
   private lastReview: ReviewIds | undefined
+  private openReview: { readonly turn: number; readonly step: PermissionStep } | undefined
 
   constructor(
     readonly id: string,
@@ -296,7 +297,9 @@ export class MockSession {
     const waiting = this.state.queued
     const turn = this.current()
     const context = turn === undefined || this.state.cancelled ? undefined : this.contexts.get(turn)
-    const plan = context ? afterCancel(this.adversarial(), { asking: context.asking, rest: context.rest }) : []
+    const review = this.openReview
+    const asking = review !== undefined && review.turn === turn ? review.step : undefined
+    const plan = context ? afterCancel(this.adversarial(), { asking, rest: context.rest }) : []
     if (turn !== undefined && plan.length > 0) this.plans.set(turn, plan)
     const effects = this.dispatch({ kind: "cancel", continues: plan.length > 0 })
     const dropped = new Set(effects.flatMap((effect) => (effect.kind === "settle" ? [effect.turn] : [])))
@@ -346,6 +349,7 @@ export class MockSession {
         return
       case "settle":
         this.settle(effect.turn, effect.outcome)
+        if (!this.state.granted.includes(effect.turn)) this.wire.released?.(effect.turn)
         return
       case "asked":
       case "resume":
@@ -445,20 +449,22 @@ export class MockSession {
     this.contexts.delete(turn)
     const plan = this.plans.get(turn) ?? []
     this.plans.delete(turn)
+    const granted = this.state.granted.includes(turn)
     const effects = this.dispatch({ kind: "rogue-start", turn })
     if (!effects.some((effect) => effect.kind === "rogue")) {
       this.dispatch({ kind: "rogue-done", turn })
+      if (granted) this.wire.released?.(turn)
       return
     }
     const stop = new AbortController()
     this.rogues.set(turn, stop)
     context.rest = []
-    context.asking = undefined
-    void this.runSteps(turn, plan, stop.signal, context, [], true)
+    void this.runSteps(turn, plan, stop.signal, context)
       .catch(() => undefined)
       .finally(() => {
         this.rogues.delete(turn)
         this.dispatch({ kind: "rogue-done", turn })
+        this.wire.released?.(turn)
       })
   }
 
@@ -501,7 +507,7 @@ export class MockSession {
       this.guard(turn)
       const login = this.host.loginFailure()
       if (login) throw new TurnFailure(login)
-      context = { saved: await this.facts(pending, steps, signal), lastMessage: undefined, usage: [], rest: steps, asking: undefined }
+      context = { saved: await this.facts(pending, steps, signal), lastMessage: undefined, usage: [], rest: steps }
       this.contexts.set(turn, context)
       if (signal.aborted) throw new TurnCancelled()
       const opened = this.host.model?.turn?.(pending.text, signal, this.chosenModel())
@@ -549,7 +555,6 @@ export class MockSession {
     signal: AbortSignal,
     context: TurnContext,
     after: readonly Step[] = [],
-    rogue = false,
   ): Promise<Exclude<StopReason, "cancelled"> | undefined> {
     for (const [index, current] of steps.entries()) {
       this.guard(turn)
@@ -581,9 +586,8 @@ export class MockSession {
           else await this.tool(turn, current, signal, context.saved)
           break
         case "permission": {
-          context.asking = current
-          const branch = await this.permission(turn, current, signal, rogue).finally(() => (context.asking = undefined))
-          const ended = await this.runSteps(turn, branch, signal, context, context.rest, rogue)
+          const branch = await this.permission(turn, current, signal)
+          const ended = await this.runSteps(turn, branch, signal, context, context.rest)
           if (ended) return ended
           break
         }
@@ -608,7 +612,7 @@ export class MockSession {
           else await this.command(turn, current, signal, context.saved)
           break
         case "pause":
-          if (!rogue) await this.acceptBeforePause(turn, signal)
+          await this.acceptBeforePause(turn, signal)
           await sleep(current.ms, signal)
           break
         case "wait-cancel": {
@@ -758,6 +762,7 @@ export class MockSession {
       withdrawn,
       deadline.expired,
     ])
+    this.openReview = undefined
     deadline.clear()
     if (answer === "expired") {
       this.dispatch({ kind: "expire", turn, ask })
@@ -775,11 +780,11 @@ export class MockSession {
     return answer.value
   }
 
-  private async permission(turn: number, current: PermissionStep, signal: AbortSignal, rogue: boolean): Promise<readonly Step[]> {
+  private async permission(turn: number, current: PermissionStep, signal: AbortSignal): Promise<readonly Step[]> {
     const faults = this.adversarial()
-    const reused = rogue ? undefined : reusedReview(faults, this.lastReview)
+    const reused = reusedReview(faults, this.lastReview)
     const id = reused?.toolCallId ?? `call_${randomUUID()}`
-    if (rogue || faults.skipAsk === true || this.host.fullAccess(this)) {
+    if (faults.skipAsk === true || this.host.fullAccess(this)) {
       this.wire.permitted(turn, id, current)
       await this.finished(turn, this.wire.answered(turn, id, current, "allow"), signal)
       return current.allow ?? []
@@ -791,6 +796,7 @@ export class MockSession {
       () => {
         const request = this.wire.ask(turn, id, current, reused?.requestId)
         this.lastReview = { toolCallId: id, requestId: request.handle }
+        this.openReview = { turn, step: current }
         return request
       },
       ms,
@@ -817,7 +823,7 @@ export class MockSession {
 
   private async acceptBeforePause(turn: number, signal: AbortSignal): Promise<void> {
     const accept = this.wire.accept?.bind(this.wire)
-    if (!this.host.acceptBeforePause || !accept) return
+    if (!this.host.acceptBeforePause || !accept || !mayEmit(this.state, turn)) return
     const ms = (this.host.deadlines ?? DEADLINES).accept
     await this.wait(turn, "client", () => accept(turn), ms, "the client did not take the updates before the pause")
     if (signal.aborted || !mayEmit(this.state, turn)) throw new TurnCancelled()

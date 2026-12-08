@@ -123,7 +123,10 @@ whether it may, in two lists, `granted` and `rogue`:
   honest steps are over before it goes on, and it is settled by then.
 - `mayAct` is `mayEmit`, or the turn is in `rogue` and the session is open.
   Only a turn going on after its cancel acts without being current; it
-  starts no child, opens no ask, and changes no other turn.
+  starts no child the session holds (a foreground `run` it plays is its own
+  process, stopped at close), opens no ask, and changes no other turn.
+- The wire forgets a turn (`released`) once it can no longer act: at its
+  settle, or, for a granted turn, when it is done going on or is stopped.
 - A close stops every turn going on, and grants nothing after.
 
 ## Steering

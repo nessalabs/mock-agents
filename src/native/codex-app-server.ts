@@ -322,9 +322,12 @@ class CodexWire implements TurnWire {
     this.notify("serverRequest/resolved", { threadId: this.threadId, requestId: handle })
   }
 
+  released(turn: number): void {
+    this.turnIds.delete(turn)
+  }
+
   settled(turn: number, settled: Settled): void {
     const turnId = this.turnId(turn)
-    this.turnIds.delete(turn)
     const items = this.items.get(turn) ?? []
     this.items.delete(turn)
     const started = this.startedAt.get(turn)

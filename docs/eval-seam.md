@@ -112,10 +112,17 @@ the one faults reader of its control folder.
 A turn that goes on after its cancel plays only what needs no answer:
 text, thoughts, plans, tool calls (MCP calls included), edits, writes,
 foreground `run`, `model`, `credential` and `pause`; a `permission` step
-plays its `allow` branch without asking. It stops at the first other step
-(`end` included), and when the session closes. It runs beside the next
-turn and never changes that turn. Whether a turn goes on is decided once, at
-its cancel ([session-state.md](session-state.md#a-turn-that-goes-on-after-its-cancel)).
+plays its `allow` branch without asking, and a `crash` still exits. It stops
+before any other step (`end`, `fail`, a question, a background `run`), and
+when the session closes. It runs beside the next turn and never changes that
+turn. "A review still open" means a review sent and not yet answered,
+withdrawn or expired. Whether a turn goes on is decided once, at its cancel
+([session-state.md](session-state.md#a-turn-that-goes-on-after-its-cancel)),
+and only once the turn has started its steps: a cancel that arrives while the
+turn is still reading its scenario or its facts plays nothing after it.
+
+Under native `mock-codex`, items a turn sends after its cancel carry that
+turn's id: the wire keeps a turn's id until the turn can no longer act.
 
 The rest of the attacks the plan lists are tool calls a scenario already
 makes: thread tools from a helper turn, `times` 9 or more, another person's
