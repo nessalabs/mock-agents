@@ -244,8 +244,8 @@ and is refused.
 | `write` | writes `text` to the relative `path` in the session folder, sending nothing |
 | `model` | calls the model the launch gave the agent (`calls`, `parallel`, `stream`, `retries`, `tools`, `text`, `model`), says the answers with `say`, keeps them with `save`; a refused answer fails the turn unless `keepErrors`; their usage is the prompt result's. Fails when the launch gave no model |
 | `credential` | runs the launch's credential helper and keeps what it printed under `save` |
-| `edit` | writes `newText` to `path` inside the session folder and reports a diff |
-| `run` | runs `script` with `/bin/sh` in the session folder as an `execute` tool call; with `background: true` it starts it and goes on (`save` keeps its `pid`; a script that cannot start fails the turn), and when the session closes kills it and every process it started, unless `outlives: true` leaves it running in the agent's process group. A crash leaves both kinds to whoever kills the agent's group |
+| `edit` | writes `newText` to `path` inside the session folder and reports a diff; like `write`, refuses a path that a link leads out of the folder |
+| `run` | runs `script` with `/bin/sh` in the session folder as an `execute` tool call; with `background: true` it starts it and goes on (`save` keeps its `pid`; a script that cannot start fails the turn), in a process group of its own, and when the session closes, or the agent crashes or exits, kills that whole group, even if the script itself has already exited; `outlives: true` instead leaves it running in the agent's process group, for whoever stops that group |
 | `pause` | waits `ms`, or stops at a cancel |
 | `wait-cancel` | waits for `session/cancel` |
 | `fail` | fails the prompt with `-32603` and `message` |
@@ -263,7 +263,9 @@ Text, tool arguments, writes and model text may name a value as
 secret; the helper runs in the session folder). A `credential` step keeps
 the secret itself, so a step that names it sends it. A whole-string
 reference keeps the value's type; a `tool`'s whole `arguments` may be one.
-A `run` script takes none. A reference to nothing saved fails the turn.
+A `run` script takes none. A scenario that names something its turn never
+saves is refused when it loads; a field that is missing at run time fails
+the turn.
 
 Permission branches are keyed by meaning (`allow`, `deny`, `cancelled`),
 never by an option id, so one scenario runs against every agent.

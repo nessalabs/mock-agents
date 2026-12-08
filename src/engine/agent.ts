@@ -438,7 +438,7 @@ export class MockAgent {
       ...this.options.fixture,
       loginFailure: () => this.context.loginFailure(),
       fullAccess: (session) => this.profile.fullAccessMode !== null && session.mode === this.profile.fullAccessMode,
-      exit: (code) => this.options.exit(code),
+      exit: (code) => this.exit(code),
       ...hostOptions(this.profile, this.options),
       configuration: (session) => this.configuration(session),
     }
@@ -597,6 +597,11 @@ export class MockAgent {
     return {}
   }
 
+  exit(code: number): void {
+    for (const live of this.sessions.values()) void live.session.close()
+    this.options.exit(code)
+  }
+
   private async shutdown(): Promise<void> {
     for (const live of this.sessions.values()) await live.session.close()
     this.sessions.clear()
@@ -605,5 +610,8 @@ export class MockAgent {
 }
 
 export function serve(options: AgentOptions, input: Readable = process.stdin, output: Writable = process.stdout): MockAgent {
-  return new MockAgent(new Peer(input, output, controlTap(options.control, options.env, options.exit)), options)
+  const agent: { current?: MockAgent } = {}
+  const exit = (code: number): void => (agent.current ? agent.current.exit(code) : options.exit(code))
+  agent.current = new MockAgent(new Peer(input, output, controlTap(options.control, options.env, exit)), options)
+  return agent.current
 }

@@ -220,6 +220,40 @@ const FIELD_TYPES: Record<string, Check> = {
 
 const BRANCH_STEPS = new Set(["text", "thought", "tool", "edit", "run", "fail", "end", "pause"])
 
+const FACTS = new Set(["prompt", "session", "configuration", "credentials"])
+const FILLED: Record<string, readonly string[]> = { text: ["chunks"], tool: ["call"], write: ["text"], model: ["text"] }
+const BRANCHES = ["allow", "deny", "cancelled"]
+
+function eachStep(steps: unknown, where: string, visit: (step: Record<string, unknown>, at: string) => void): void {
+  if (!Array.isArray(steps)) return
+  steps.forEach((raw, index) => {
+    if (typeof raw !== "object" || raw === null) return
+    const step = raw as Record<string, unknown>
+    visit(step, `${where}[${index}]`)
+    for (const answer of BRANCHES) if (answer in step) eachStep(step[answer], `${where}[${index}].${answer}`, visit)
+  })
+}
+
+function referenced(value: unknown): string[] {
+  if (typeof value === "string") return [...value.matchAll(/\$\{([A-Za-z0-9_-]+)/g)].map((match) => match[1] as string)
+  if (Array.isArray(value)) return value.flatMap(referenced)
+  if (typeof value === "object" && value !== null) return Object.values(value).flatMap(referenced)
+  return []
+}
+
+function checkReferences(steps: unknown, where: string): void {
+  const saved = new Set(FACTS)
+  eachStep(steps, where, (step) => {
+    if (typeof step["save"] === "string") saved.add(step["save"])
+  })
+  eachStep(steps, where, (step, at) => {
+    for (const field of FILLED[String(step["do"])] ?? []) {
+      const missing = referenced(step[field]).find((name) => !saved.has(name))
+      if (missing !== undefined) throw new Error(`${at}: \${${missing}} names nothing this turn saves`)
+    }
+  })
+}
+
 function checkSteps(steps: unknown, where: string, branch: boolean): void {
   if (!Array.isArray(steps)) throw new Error(`${where}: steps must be a list`)
   steps.forEach((raw, index) => {
@@ -288,6 +322,7 @@ export function parseScenario(value: Json): Scenario {
       seen[selector].add(when)
     }
     checkSteps(raw["steps"], `turns[${index}].steps`, false)
+    checkReferences(raw["steps"], `turns[${index}].steps`)
   })
   return value as unknown as Scenario
 }

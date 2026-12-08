@@ -281,6 +281,7 @@ test("a background child and everything it started are killed when the agent sto
       {
         steps: [
           { do: "run", script: "sleep 30 & echo $! > owned.pid; wait", background: true, save: "owned" },
+          { do: "run", script: "sleep 30 & echo $! > early.pid", background: true },
           { do: "run", script: "exec sleep 30", background: true, outlives: true, save: "stray" },
           { do: "text", chunks: ["${owned.pid} ${stray.pid}"] },
         ],
@@ -292,12 +293,14 @@ test("a background child and everything it started are killed when the agent sto
   await client.prompt(id, "go")
   const [owned, stray] = (said(client).at(-1) ?? "").split(" ").map(Number)
   const grandchild = await pidIn(join(cwd, "owned.pid"))
-  assert.ok(owned && stray && alive(owned) && alive(stray) && alive(grandchild))
+  const orphan = await pidIn(join(cwd, "early.pid"))
+  assert.ok(owned && stray && alive(owned) && alive(stray) && alive(grandchild) && alive(orphan))
   await client.stop()
   const deadline = Date.now() + 5000
-  while ((alive(owned) || alive(grandchild)) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20))
+  while ((alive(owned) || alive(grandchild) || alive(orphan)) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20))
   assert.equal(alive(owned), false, "the agent kills the child it owns")
   assert.equal(alive(grandchild), false, "and what that child started")
+  assert.equal(alive(orphan), false, "even after the child itself has exited")
   assert.equal(alive(stray), true, "the child that outlives its parent is still running")
   process.kill(stray, "SIGKILL")
 })
@@ -313,17 +316,43 @@ test("a background command that cannot start fails its turn", async () => {
   await client.stop()
 })
 
-test("a write refuses a path that leads out of the session folder through a link", async () => {
+test("a write or an edit refuses a path that leads out of the session folder through a link, creating nothing", async () => {
   const cwd = folder("cwd")
   const outside = folder("outside")
   const scenario = scenarioFile({
-    turns: [{ steps: [{ do: "run", script: `ln -s '${outside}' away` }, { do: "write", path: "away/x.txt", text: "no" }] }],
+    turns: [
+      { when: "link", steps: [{ do: "run", script: `ln -s '${outside}' away && ln -s '${join(outside, "f.txt")}' f.txt` }] },
+      { when: "write", steps: [{ do: "write", path: "away/new/x.txt", text: "no" }] },
+      { when: "edit", steps: [{ do: "edit", path: "away/y.txt", newText: "no" }] },
+      { when: "file", steps: [{ do: "write", path: "f.txt", text: "no" }] },
+    ],
   })
   const client = new Client("claude", ["--scenario", scenario, "--assume-signed-in"], {})
   const id = await open(client, cwd)
-  await assert.rejects(client.prompt(id, "go"), (error: RpcError) => /outside the session folder/.test(error.message))
-  assert.equal(existsSync(join(outside, "x.txt")), false)
+  await client.prompt(id, "link")
+  await assert.rejects(client.prompt(id, "write"), (error: RpcError) => /outside the session folder/.test(error.message))
+  await assert.rejects(client.prompt(id, "edit"), (error: RpcError) => /outside the session folder/.test(error.message))
+  await assert.rejects(client.prompt(id, "file"), (error: RpcError) => /is a link/.test(error.message))
+  assert.equal(existsSync(join(outside, "new")), false)
+  assert.equal(existsSync(join(outside, "y.txt")), false)
+  assert.equal(existsSync(join(outside, "f.txt")), false)
   await client.stop()
+})
+
+test("a crash kills the children the agent owns", async () => {
+  const cwd = folder("cwd")
+  const scenario = scenarioFile({
+    turns: [{ steps: [{ do: "run", script: "sleep 30 & echo $! > owned.pid; wait", background: true }, { do: "pause", ms: 100 }, { do: "crash", code: 3 }] }],
+  })
+  const client = new Client("claude", ["--scenario", scenario, "--assume-signed-in"], {})
+  const id = await open(client, cwd)
+  const exited = new Promise<number | null>((resolve) => client.child.once("exit", (code) => resolve(code)))
+  void client.prompt(id, "go").catch(() => undefined)
+  const grandchild = await pidIn(join(cwd, "owned.pid"))
+  assert.equal(await exited, 3)
+  const deadline = Date.now() + 5000
+  while (alive(grandchild) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(alive(grandchild), false)
 })
 
 test("refusal files may name the agent, and mode-elsewhere moves Kiro to a third agent", async () => {
@@ -432,10 +461,10 @@ test("a model step calls the launch's model, says and saves the answers, and fol
   await assert.rejects(none.prompt(noneId, "x"), (error: RpcError) => /no model endpoint in its launch/.test(error.message))
 })
 
-test("a reference to nothing saved fails the turn", async () => {
-  const agent = new InProcess({ turns: [{ steps: [{ do: "text", chunks: ["${anwser.action}"] }] }] })
+test("a reference to a field nothing saved fails the turn", async () => {
+  const agent = new InProcess({ turns: [{ steps: [{ do: "text", chunks: ["${prompt.nope}"] }] }] })
   const id = await agent.session()
-  await assert.rejects(agent.prompt(id, "x"), (error: RpcError) => /nothing is saved at \$\{anwser\.action\}/.test(error.message))
+  await assert.rejects(agent.prompt(id, "x"), (error: RpcError) => /nothing is saved at \$\{prompt\.nope\}/.test(error.message))
   assert.deepEqual(agent.said(), [])
 })
 
@@ -502,6 +531,8 @@ test("a scenario refuses what it cannot run", () => {
     [{ turns: [{ steps: [{ do: "write", path: "../x", text: "" }] }] }, /relative, inside the session folder/],
     [{ turns: [{ steps: [{ do: "tool", title: "x", times: 1 }] }] }, /"times" has the wrong type/],
     [{ turns: [{ steps: [{ do: "tool", title: "x", save: "y" }] }] }, /"save" needs "call"/],
+    [{ turns: [{ steps: [{ do: "text", chunks: ["${anwser.action}"] }] }] }, /\$\{anwser\} names nothing this turn saves/],
+    [{ turns: [{ steps: [{ do: "permission", title: "p", kind: "execute", allow: [{ do: "text", chunks: ["${HOME}"] }] }] }] }, /\$\{HOME\} names nothing/],
     [{ turns: [{ steps: [{ do: "model", calls: 33 }] }] }, /"calls" has the wrong type/],
     [{ turns: [{ steps: [{ do: "question", message: "q", fields: [] }] }] }, /"fields" has the wrong type/],
   ]

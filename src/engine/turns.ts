@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, relative } from "node:path"
-import { spawn, spawnSync, type ChildProcess } from "node:child_process"
+import { spawn, type ChildProcess } from "node:child_process"
 import type { Step } from "../fixtures/scenario.js"
 import type { Json, JsonObject } from "./jsonrpc.js"
 import type { Handshake, McpServer } from "./mcp.js"
@@ -192,9 +192,11 @@ function inside(cwd: string, path: string): string {
 
 function writable(cwd: string, path: string): string {
   const full = inside(cwd, path)
-  mkdirSync(dirname(full), { recursive: true })
-  inside(realpathSync(cwd), realpathSync(dirname(full)))
+  let existing = dirname(full)
+  while (!existsSync(existing) && dirname(existing) !== existing) existing = dirname(existing)
+  inside(realpathSync(cwd), realpathSync(existing))
   if (lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink() === true) throw new Error(`${path} is a link`)
+  mkdirSync(dirname(full), { recursive: true })
   return full
 }
 
@@ -360,7 +362,12 @@ export class MockSession {
       case "reap": {
         const child = this.children.get(effect.child)
         this.children.delete(effect.child)
-        if (child?.pid !== undefined && child.exitCode === null && child.signalCode === null) killTree(child.pid)
+        if (child?.pid === undefined) return
+        try {
+          process.kill(-child.pid, "SIGKILL")
+        } catch {
+          return
+        }
         return
       }
       case "leave":
@@ -516,11 +523,10 @@ export class MockSession {
           await this.question(turn, current, signal, context.saved)
           break
         case "edit": {
-          const path = inside(this.cwd, current.path)
+          const path = writable(this.cwd, current.path)
           const oldText = current.oldText !== undefined ? current.oldText : existsSync(path) ? readFileSync(path, "utf8") : null
           const id = `call_${randomUUID()}`
           await this.finished(turn, this.wire.editing(turn, id, path, oldText, current.newText), signal)
-          mkdirSync(dirname(path), { recursive: true })
           writeFileSync(path, current.newText)
           await this.finished(turn, this.wire.edited(turn, id, path, oldText, current.newText), signal)
           break
@@ -813,10 +819,11 @@ export class MockSession {
     const spawned = this.dispatch({ kind: "spawn", turn, outlives: current.outlives === true }).find((effect) => effect.kind === "spawned")
     if (spawned?.kind !== "spawned") throw new TurnCancelled()
     const held = spawned.child
-    const child = spawn("/bin/sh", ["-c", current.script], { cwd: this.cwd, stdio: "ignore" })
+    const outlives = current.outlives === true
+    const child = spawn("/bin/sh", ["-c", current.script], { cwd: this.cwd, stdio: "ignore", detached: !outlives })
     child.unref()
     this.children.set(held, child)
-    child.once("exit", () => this.dispatch({ kind: "exited", child: held }))
+    if (outlives) child.once("exit", () => this.dispatch({ kind: "exited", child: held }))
     const failed = await new Promise<Error | undefined>((resolve) => {
       child.once("spawn", () => resolve(undefined))
       child.once("error", resolve)
@@ -845,37 +852,6 @@ export class MockSession {
 
 function sessionFactsOf(session: MockSession, accountVariable: string | undefined, env: NodeJS.ProcessEnv): JsonObject {
   return sessionFacts({ id: session.id, opening: session.opening, cwd: session.cwd, systemPrompt: session.systemPrompt }, accountVariable, env)
-}
-
-function descendants(root: number): number[] {
-  const listed = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8", timeout: 5_000 })
-  if (listed.status !== 0) return []
-  const parents = new Map<number, number[]>()
-  for (const line of listed.stdout.split("\n")) {
-    const [pid, ppid] = line.trim().split(/\s+/).map(Number)
-    if (pid === undefined || ppid === undefined || !Number.isInteger(pid) || !Number.isInteger(ppid)) continue
-    parents.set(ppid, [...(parents.get(ppid) ?? []), pid])
-  }
-  const found: number[] = []
-  const queue = [root]
-  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
-    for (const pid of parents.get(next) ?? []) {
-      if (found.includes(pid)) continue
-      found.push(pid)
-      queue.push(pid)
-    }
-  }
-  return found
-}
-
-function killTree(root: number): void {
-  for (const pid of [root, ...descendants(root)]) {
-    try {
-      process.kill(pid, "SIGKILL")
-    } catch {
-      continue
-    }
-  }
 }
 
 export function runCommand(script: string, cwd: string, signal: AbortSignal): Promise<CommandResult> {
