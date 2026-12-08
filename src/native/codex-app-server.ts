@@ -461,7 +461,7 @@ export class CodexAppServer {
         steps: (text) => this.context.steps(text),
         loginFailure: () => this.context.loginFailure(),
         fullAccess: () => this.threads.get(id)?.fullAccess ?? false,
-        exit: (code) => this.options.exit(code),
+        exit: (code) => this.exit(code),
         ...hostOptions(this.options.profile, this.options),
       }
       const session = new MockSession(id, cwd, serversFrom(object(params["config"])), host, wire)
@@ -516,6 +516,11 @@ export class CodexAppServer {
     await thread.session.close()
     this.peer.notify("thread/closed", { threadId: thread.id })
     return { status: "unsubscribed" }
+  }
+
+  exit(code: number): void {
+    for (const thread of this.threads.values()) void thread.session.close()
+    this.options.exit(code)
   }
 
   private async shutdown(): Promise<void> {

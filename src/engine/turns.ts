@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
-import { dirname, isAbsolute, join, relative } from "node:path"
+import { dirname, isAbsolute, join, relative, sep } from "node:path"
 import { spawn, type ChildProcess } from "node:child_process"
 import type { Step } from "../fixtures/scenario.js"
 import type { Json, JsonObject } from "./jsonrpc.js"
@@ -186,7 +186,7 @@ function waitForAbort(signal: AbortSignal): Promise<never> {
 function inside(cwd: string, path: string): string {
   const full = isAbsolute(path) ? path : join(cwd, path)
   const rel = relative(cwd, full)
-  if (rel.startsWith("..") || isAbsolute(rel)) throw new Error(`${path} is outside the session folder`)
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error(`${path} is outside the session folder`)
   return full
 }
 
@@ -823,7 +823,9 @@ export class MockSession {
     const child = spawn("/bin/sh", ["-c", current.script], { cwd: this.cwd, stdio: "ignore", detached: !outlives })
     child.unref()
     this.children.set(held, child)
-    if (outlives) child.once("exit", () => this.dispatch({ kind: "exited", child: held }))
+    child.once("exit", () => {
+      if (outlives || !groupAlive(child.pid)) this.dispatch({ kind: "exited", child: held })
+    })
     const failed = await new Promise<Error | undefined>((resolve) => {
       child.once("spawn", () => resolve(undefined))
       child.once("error", resolve)
@@ -852,6 +854,16 @@ export class MockSession {
 
 function sessionFactsOf(session: MockSession, accountVariable: string | undefined, env: NodeJS.ProcessEnv): JsonObject {
   return sessionFacts({ id: session.id, opening: session.opening, cwd: session.cwd, systemPrompt: session.systemPrompt }, accountVariable, env)
+}
+
+function groupAlive(pid: number | undefined): boolean {
+  if (pid === undefined) return false
+  try {
+    process.kill(-pid, 0)
+    return true
+  } catch (caught) {
+    return (caught as NodeJS.ErrnoException).code === "EPERM"
+  }
 }
 
 export function runCommand(script: string, cwd: string, signal: AbortSignal): Promise<CommandResult> {

@@ -245,7 +245,7 @@ and is refused.
 | `model` | calls the model the launch gave the agent (`calls`, `parallel`, `stream`, `retries`, `tools`, `text`, `model`), says the answers with `say`, keeps them with `save`; a refused answer fails the turn unless `keepErrors`; their usage is the prompt result's. Fails when the launch gave no model |
 | `credential` | runs the launch's credential helper and keeps what it printed under `save` |
 | `edit` | writes `newText` to `path` inside the session folder and reports a diff; like `write`, refuses a path that a link leads out of the folder |
-| `run` | runs `script` with `/bin/sh` in the session folder as an `execute` tool call; with `background: true` it starts it and goes on (`save` keeps its `pid`; a script that cannot start fails the turn), in a process group of its own, and when the session closes, or the agent crashes or exits, kills that whole group, even if the script itself has already exited; `outlives: true` instead leaves it running in the agent's process group, for whoever stops that group |
+| `run` | runs `script` with `/bin/sh` in the session folder as an `execute` tool call; with `background: true` it starts it and goes on (`save` keeps its `pid`; a script that cannot start fails the turn), in a process group of its own, and when the session closes, the agent crashes or exits, or it gets SIGTERM, SIGINT or SIGHUP, kills that whole group, even if the script itself has already exited (a SIGKILL of the agent leaves the group running); `outlives: true` instead leaves it running in the agent's process group, for whoever stops that group |
 | `pause` | waits `ms`, or stops at a cancel |
 | `wait-cancel` | waits for `session/cancel` |
 | `fail` | fails the prompt with `-32603` and `message` |

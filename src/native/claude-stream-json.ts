@@ -447,7 +447,7 @@ function textOf(message: JsonObject): string {
     .join("\n")
 }
 
-export function serveClaudeStreamJson(options: AgentOptions, argv: readonly string[]): void {
+export function serveClaudeStreamJson(options: AgentOptions, argv: readonly string[]): { exit(code: number): void } {
   const args = streamJsonArgs(argv)
   const context = new AgentContext(options)
   const cwd = process.cwd()
@@ -458,10 +458,14 @@ export function serveClaudeStreamJson(options: AgentOptions, argv: readonly stri
     steps: (text) => context.steps(text),
     loginFailure: () => context.loginFailure(),
     fullAccess: () => wire.permissionMode === "bypassPermissions",
-    exit: (code) => options.exit(code),
+    exit: (code) => exit(code),
     ...hostOptions(options.profile, options),
   }
   const session = new MockSession(args.sessionId, cwd, args.mcpServers, host, wire)
+  const exit = (code: number): void => {
+    void session.close()
+    options.exit(code)
+  }
   let started = false
   const reply = (requestId: Json | undefined, response: JsonObject): void =>
     write({ type: "control_response", response: { subtype: "success", request_id: requestId ?? null, response } })
@@ -521,4 +525,5 @@ export function serveClaudeStreamJson(options: AgentOptions, argv: readonly stri
   lines.on("close", () => {
     void session.close().then(() => options.exit(0))
   })
+  return { exit }
 }

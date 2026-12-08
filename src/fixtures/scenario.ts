@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs"
 import type { Json, JsonObject } from "../engine/jsonrpc.js"
+import { FACTS, eachStep, filledParts, isReference, references } from "../engine/placeholders.js"
 
 export type ToolKind =
   | "read"
@@ -145,7 +146,6 @@ const wholeIn =
     Number.isInteger(value) && (value as number) >= low && (value as number) <= high
 const isName: Check = (value) => typeof value === "string" && /^[A-Za-z0-9_-]+$/.test(value)
 const isNonEmpty: Check = (value) => typeof value === "string" && value !== ""
-const REFERENCE = /^\$\{[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\}$/
 const isRelative: Check = (value) =>
   typeof value === "string" &&
   /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(value) &&
@@ -188,7 +188,7 @@ const FIELD_TYPES: Record<string, Check> = {
     isString((value as Record<string, unknown>)["tool"]) &&
     ((value as Record<string, unknown>)["arguments"] === undefined ||
       isObject((value as Record<string, unknown>)["arguments"]) ||
-      (isString((value as Record<string, unknown>)["arguments"]) && REFERENCE.test((value as Record<string, unknown>)["arguments"] as string))),
+      (isString((value as Record<string, unknown>)["arguments"]) && isReference((value as Record<string, unknown>)["arguments"]))),
   save: isName,
   times: wholeIn(2, 32),
   keepErrors: isTrue,
@@ -220,36 +220,15 @@ const FIELD_TYPES: Record<string, Check> = {
 
 const BRANCH_STEPS = new Set(["text", "thought", "tool", "edit", "run", "fail", "end", "pause"])
 
-const FACTS = new Set(["prompt", "session", "configuration", "credentials"])
-const FILLED: Record<string, readonly string[]> = { text: ["chunks"], tool: ["call"], write: ["text"], model: ["text"] }
-const BRANCHES = ["allow", "deny", "cancelled"]
-
-function eachStep(steps: unknown, where: string, visit: (step: Record<string, unknown>, at: string) => void): void {
-  if (!Array.isArray(steps)) return
-  steps.forEach((raw, index) => {
-    if (typeof raw !== "object" || raw === null) return
-    const step = raw as Record<string, unknown>
-    visit(step, `${where}[${index}]`)
-    for (const answer of BRANCHES) if (answer in step) eachStep(step[answer], `${where}[${index}].${answer}`, visit)
-  })
-}
-
-function referenced(value: unknown): string[] {
-  if (typeof value === "string") return [...value.matchAll(/\$\{([A-Za-z0-9_-]+)/g)].map((match) => match[1] as string)
-  if (Array.isArray(value)) return value.flatMap(referenced)
-  if (typeof value === "object" && value !== null) return Object.values(value).flatMap(referenced)
-  return []
-}
-
 function checkReferences(steps: unknown, where: string): void {
   const saved = new Set(FACTS)
   eachStep(steps, where, (step) => {
     if (typeof step["save"] === "string") saved.add(step["save"])
   })
   eachStep(steps, where, (step, at) => {
-    for (const field of FILLED[String(step["do"])] ?? []) {
-      const missing = referenced(step[field]).find((name) => !saved.has(name))
-      if (missing !== undefined) throw new Error(`${at}: \${${missing}} names nothing this turn saves`)
+    for (const part of filledParts(step)) {
+      const missing = references(part).find((each) => !saved.has(each.name))
+      if (missing !== undefined) throw new Error(`${at}: \${${missing.name}} names nothing this turn saves`)
     }
   })
 }

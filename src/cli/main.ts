@@ -158,20 +158,24 @@ export function main(agent: string, argv: string[], io: Io = defaultIo): number 
   }
   if (profile.agent === "antigravity" && command === "-p") return usageCommand(profile, rest, io)
   if (command === "app-server" && profile.agent === "codex") {
-    serveCodexAppServer({
-      profile,
-      scenario: DEFAULT_SCENARIO,
-      env: io.env,
-      exit: (code) => process.exit(code),
-      ...nativeOptions(io.env),
-    })
+    stopOnSignals(
+      serveCodexAppServer({
+        profile,
+        scenario: DEFAULT_SCENARIO,
+        env: io.env,
+        exit: (code) => process.exit(code),
+        ...nativeOptions(io.env),
+      }),
+    )
     return "serving"
   }
   const flag = (name: string): boolean => argv.some((arg) => arg === name || arg.startsWith(`${name}=`))
   if (profile.agent === "claude" && flag("--output-format") && flag("--input-format")) {
-    serveClaudeStreamJson(
-      { profile, scenario: DEFAULT_SCENARIO, env: io.env, exit: (code) => process.exit(code), ...nativeOptions(io.env) },
-      argv,
+    stopOnSignals(
+      serveClaudeStreamJson(
+        { profile, scenario: DEFAULT_SCENARIO, env: io.env, exit: (code) => process.exit(code), ...nativeOptions(io.env) },
+        argv,
+      ),
     )
     return "serving"
   }
@@ -192,7 +196,7 @@ export function main(agent: string, argv: string[], io: Io = defaultIo): number 
       io.err("--deadline-ms takes a whole number of milliseconds")
       return 2
     }
-    serve({
+    const agent = serve({
       profile,
       assumeSignedIn: values["assume-signed-in"] ?? false,
       scenario: values.scenario ? loadScenario(values.scenario) : DEFAULT_SCENARIO,
@@ -203,10 +207,17 @@ export function main(agent: string, argv: string[], io: Io = defaultIo): number 
       env: io.env,
       exit: (code) => process.exit(code),
     })
+    stopOnSignals(agent)
     return "serving"
   }
   io.err(usage(profile))
   return 2
+}
+
+const SIGNALS = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 } as const
+
+function stopOnSignals(host: { exit(code: number): void }): void {
+  for (const [signal, code] of Object.entries(SIGNALS)) process.once(signal, () => host.exit(code))
 }
 
 export function run(agent: string): void {

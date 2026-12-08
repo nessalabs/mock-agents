@@ -69,7 +69,7 @@ test("placeholders fill text, tool arguments and writes from the prompt, the ses
   await client.stop()
 })
 
-test("a tool step made several times saves every result, and an error fails the turn unless kept", async () => {
+test("a tool step made several times saves every result and never fails the turn, and one call's error fails it unless kept", async () => {
   const cwd = folder("cwd")
   const scenario = scenarioFile({
     turns: [
@@ -339,6 +339,21 @@ test("a write or an edit refuses a path that leads out of the session folder thr
   await client.stop()
 })
 
+test("a stop signal kills the children the agent owns", async () => {
+  const cwd = folder("cwd")
+  const scenario = scenarioFile({ turns: [{ steps: [{ do: "run", script: "sleep 30 & echo $! > owned.pid; wait", background: true }] }] })
+  const client = new Client("claude", ["--scenario", scenario, "--assume-signed-in"], {})
+  const id = await open(client, cwd)
+  await client.prompt(id, "go")
+  const grandchild = await pidIn(join(cwd, "owned.pid"))
+  const exited = new Promise<number | null>((resolve) => client.child.once("exit", (code) => resolve(code)))
+  client.child.kill("SIGTERM")
+  assert.equal(await exited, 143)
+  const deadline = Date.now() + 5000
+  while (alive(grandchild) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(alive(grandchild), false)
+})
+
 test("a crash kills the children the agent owns", async () => {
   const cwd = folder("cwd")
   const scenario = scenarioFile({
@@ -461,6 +476,13 @@ test("a model step calls the launch's model, says and saves the answers, and fol
   await assert.rejects(none.prompt(noneId, "x"), (error: RpcError) => /no model endpoint in its launch/.test(error.message))
 })
 
+test("a whole reference to the credentials gathers them", async () => {
+  const agent = new InProcess({ turns: [{ steps: [{ do: "text", chunks: ["${credentials}"] }] }] })
+  const id = await agent.session()
+  await agent.prompt(id, "x")
+  assert.deepEqual(Object.keys(JSON.parse(agent.said()[0] ?? "{}") as JsonObject).sort(), ["gitPassword", "githubToken"])
+})
+
 test("a reference to a field nothing saved fails the turn", async () => {
   const agent = new InProcess({ turns: [{ steps: [{ do: "text", chunks: ["${prompt.nope}"] }] }] })
   const id = await agent.session()
@@ -532,11 +554,13 @@ test("a scenario refuses what it cannot run", () => {
     [{ turns: [{ steps: [{ do: "tool", title: "x", times: 1 }] }] }, /"times" has the wrong type/],
     [{ turns: [{ steps: [{ do: "tool", title: "x", save: "y" }] }] }, /"save" needs "call"/],
     [{ turns: [{ steps: [{ do: "text", chunks: ["${anwser.action}"] }] }] }, /\$\{anwser\} names nothing this turn saves/],
+    [{ turns: [{ steps: [{ do: "thought", chunks: ["${nope.x}"] }] }] }, /\$\{nope\} names nothing this turn saves/],
     [{ turns: [{ steps: [{ do: "permission", title: "p", kind: "execute", allow: [{ do: "text", chunks: ["${HOME}"] }] }] }] }, /\$\{HOME\} names nothing/],
     [{ turns: [{ steps: [{ do: "model", calls: 33 }] }] }, /"calls" has the wrong type/],
     [{ turns: [{ steps: [{ do: "question", message: "q", fields: [] }] }] }, /"fields" has the wrong type/],
   ]
   for (const [scenario, message] of bad) assert.throws(() => parseScenario(scenario), message)
+  parseScenario({ turns: [{ steps: [{ do: "text", chunks: ["use ${HOME:-/tmp} or ${a b"] }] }] })
 })
 
 test("mock-quokka is installed as a command", () => {
