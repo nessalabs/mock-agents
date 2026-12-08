@@ -395,7 +395,8 @@ interface Live {
   readonly wire: AcpWire
   readonly addedModels: readonly string[]
   readonly shownModel?: string
-  readonly runsModel?: string
+  readonly fallbackModel?: string
+  runningModel?: string
 }
 
 function choiceValues(option: JsonObject): string[] {
@@ -507,7 +508,14 @@ export class MockAgent {
     const offered = this.baseModelOption(session)
     const shown = pick?.asked !== undefined && offered && choiceValues(this.withAddedModels(offered, added)).includes(pick.asked) ? pick.asked : undefined
     const runs = opening !== "session/new" && shown !== undefined ? shown : pick?.runs
-    const live: Live = { session, wire, addedModels: added, ...(shown ? { shownModel: shown } : {}), ...(runs ? { runsModel: runs } : {}) }
+    const live: Live = {
+      session,
+      wire,
+      addedModels: added,
+      ...(shown ? { shownModel: shown } : {}),
+      ...(pick ? { fallbackModel: pick.fallback } : {}),
+    }
+    if (runs && pick) live.runningModel = runs === "default" ? pick.fallback : runs
     this.sessions.set(id, live)
     return live
   }
@@ -593,8 +601,7 @@ export class MockAgent {
       const found = options.find((option) => typeof option === "object" && option !== null && !Array.isArray(option) && option["id"] === id)
       return typeof found === "object" && found !== null && !Array.isArray(found) ? String(found["currentValue"] ?? "") : ""
     }
-    const runs = session.config.get("model") ?? this.sessions.get(session.id)?.runsModel
-    return { model: runs || value("model") || (this.profile.modeIsModel ? (session.mode ?? "") : ""), mode: session.mode ?? value("mode") }
+    return { model: this.sessions.get(session.id)?.runningModel || value("model") || (this.profile.modeIsModel ? (session.mode ?? "") : ""), mode: session.mode ?? value("mode") }
   }
 
   private live(params: JsonObject): Live {
@@ -630,6 +637,8 @@ export class MockAgent {
     if (id === "model" && this.context.switched(ControlFile.Model)) throw new RpcError(-32603, "Internal error")
     if (id === "mode") session.mode = value
     else session.config.set(id, value)
+    const live = this.sessions.get(session.id)
+    if (id === "model" && live?.fallbackModel !== undefined) live.runningModel = value === "default" ? live.fallbackModel : value
     return { configOptions: this.view(session)["configOptions"] ?? [] }
   }
 

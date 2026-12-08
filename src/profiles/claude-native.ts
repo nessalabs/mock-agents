@@ -1,10 +1,11 @@
 import type { LoginState } from "../accounts/store.js"
 import type { FailureKind } from "../engine/turns.js"
 import type { JsonObject } from "../engine/jsonrpc.js"
+import { CLAUDE_MODEL } from "../model/launch.js"
 import type { ErrorFrame } from "./profile.js"
 
 export const CLAUDE_CODE_VERSION = "2.1.257"
-export const MODEL = "claude-opus-5"
+export const MODEL = CLAUDE_MODEL
 
 export interface FailureShape {
   readonly text: string

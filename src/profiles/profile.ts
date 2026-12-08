@@ -17,6 +17,7 @@ export interface ModelPick {
   readonly added: readonly string[]
   readonly asked?: string
   readonly runs?: string
+  readonly fallback: string
 }
 
 export interface Profile {

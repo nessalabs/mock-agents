@@ -97,16 +97,15 @@ caps near 32 s, so a full Claude ladder takes about three minutes.
   when the next prompt comes first.
 - **One owner for each fact.** Whether a session has a model endpoint:
   `modelEndpoint` (native `mock-codex` decides once per process, so
-  `account/read` and every thread agree). Which model a turn uses: a model a
-  client set with `set_config_option`, else the model the profile says the
-  CLI runs, else the launch's model. For Claude both come from
-  `claudeRunsModel` (`--model` or `options.model`, then `ANTHROPIC_MODEL`,
-  then `settings.model`), which the picker need not show, as with the real
-  adapter; a resume whose `ANTHROPIC_MODEL` the picker offers runs that model,
-  as the real adapter calls `setModel` there. Codex: the model the session
-  shows, which a launch seeds with its own model (Codex: ACP
-  `session/new` and native `thread/start` both report it, so codex-acp echoes
-  it back in `turn/start`); a native `set_model` is stored the same way.
+  `account/read` and every thread agree). Which model a turn uses: for
+  Claude, the session's running model, set once when it opens (from
+  `claudeRunsModel`: `--model` or `options.model`, then `ANTHROPIC_MODEL`, then
+  `settings.model`; on a resume, an offered `ANTHROPIC_MODEL`) and moved by
+  `set_config_option`, where `default` means the CLI's own default; the picker
+  need not show it, as with the real adapter. For Codex, the model the session
+  shows, which a launch seeds with its own model (ACP `session/new` and native
+  `thread/start` both report it, so codex-acp echoes it back in
+  `turn/start`); a native `set_model` is stored the same way.
   Whether `/models` was listed: one shared promise per process, cleared only
   when the listing itself fails, never because a turn waiting on it was
   cancelled. `calls.jsonl` names and types: `src/eval/control.ts`; numbering:

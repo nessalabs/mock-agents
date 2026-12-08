@@ -437,7 +437,10 @@ test("mock-claude runs the turn on the model the real Claude Code 2.1.257 sends,
   assert.equal(await claudeTurnModel({}, { settings: { model: "haiku" } }), "haiku")
   assert.equal(await claudeTurnModel({ ANTHROPIC_MODEL: "sonnet" }, { model: "claude-opus-5-5" }, "haiku"), "haiku")
   assert.equal(await claudeTurnModel({}, {}), undefined)
+  assert.equal(await claudeTurnModel({ ANTHROPIC_MODEL: "sonnet" }, { model: "claude-opus-5-5" }, "default"), "claude-opus-5")
   assert.equal(await claudeTurnModel({ ANTHROPIC_MODEL: "sonnet" }, { model: "claude-opus-5-5" }, undefined, "session/resume"), "sonnet")
+  assert.equal(await claudeTurnModel({ ANTHROPIC_MODEL: "sonnet" }, { model: "claude-opus-5-5" }, undefined, "session/load"), "sonnet")
+  assert.equal(await claudeTurnModel({ ANTHROPIC_MODEL: "default" }, { model: "claude-opus-5-5" }, undefined, "session/resume"), "claude-opus-5")
   assert.equal(await claudeTurnModel({ ANTHROPIC_MODEL: "claude-unlisted-9" }, { model: "claude-opus-5-5" }, undefined, "session/resume"), "claude-opus-5-5")
 })
 

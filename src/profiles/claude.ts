@@ -10,7 +10,7 @@ import {
   resultOf,
 } from "./profile.js"
 
-import { claudeRunsModel, claudeSessionPin, claudeSessionSettings } from "../model/launch.js"
+import { CLAUDE_MODEL, claudeRunsModel, claudeSessionPin, claudeSessionSettings } from "../model/launch.js"
 import { FAILURES, acpFailure, authStatus } from "./claude-native.js"
 
 const frames = recording("claude-agent-acp-0.76.0.handshake.json")
@@ -47,6 +47,7 @@ export const claude: Profile = {
       added: [runs, custom].filter((each): each is string => typeof each === "string" && each !== ""),
       ...(asked ? { asked } : {}),
       ...(runs ? { runs } : {}),
+      fallback: CLAUDE_MODEL,
     }
   },
   mcpToolKind: "other",
