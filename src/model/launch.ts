@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import type { Json } from "../engine/jsonrpc.js"
 import { parseToml, tableAt } from "./toml.js"
@@ -62,7 +63,8 @@ function positive(value: string | number | undefined, fallback: number): number 
 export function claudeLaunch(env: NodeJS.ProcessEnv, settings: Json | undefined): ModelLaunch | null {
   const base = text(env["ANTHROPIC_BASE_URL"])
   const command = text(field(settings, "apiKeyHelper"))
-  if (!base || !command) return null
+  if (!command) return null
+  if (!base) throw new Error("apiKeyHelper is set but ANTHROPIC_BASE_URL is not: the mock never calls a real provider")
   return {
     agent: "claude",
     api: "anthropic",
@@ -73,13 +75,12 @@ export function claudeLaunch(env: NodeJS.ProcessEnv, settings: Json | undefined)
   }
 }
 
-export function codexHome(env: NodeJS.ProcessEnv): string | undefined {
-  return text(env["CODEX_HOME"]) ?? (text(env["HOME"]) ? join(env["HOME"]!, ".codex") : undefined)
+export function codexHome(env: NodeJS.ProcessEnv): string {
+  return text(env["CODEX_HOME"]) ?? join(text(env["HOME"]) ?? homedir(), ".codex")
 }
 
 export function codexLaunch(env: NodeJS.ProcessEnv): ModelLaunch | null {
   const home = codexHome(env)
-  if (!home) return null
   const path = join(home, "config.toml")
   if (!existsSync(path)) return null
   const config = parseToml(readFileSync(path, "utf8"))

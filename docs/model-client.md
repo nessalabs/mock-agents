@@ -82,11 +82,33 @@ caps near 32 s, so a full Claude ladder takes about three minutes.
 - **ACP mock or native CLI.** Codex's after-the-first-turn background call is
   codex-acp's title turn: an ephemeral thread whose `turn/start` names
   `gpt-5.6-luna`. Under the real adapter the native `mock-codex` therefore makes
-  no background call of its own; each thread uses the model its `turn/start`
-  names and has its own helper cache, and `/models` is listed once per process.
+  no background call of its own: the turn of an ephemeral thread is sent as the
+  background call (same body and `calls.jsonl` purpose as the ACP mock's), each
+  thread has its own helper cache, and `/models` is listed once per process.
   The ACP `mock-codex` stands in for adapter and CLI together, so it makes the
   background call itself. Claude's background call is the CLI's own, so both
   Claude mocks make it.
+
+- **The background call starts when the turn has ended.** The engine calls
+  `ModelPort.ended()` when a turn stops or fails (not when it is cancelled);
+  the client then sends the background call on its own signal, so it never
+  delays or cancels the turn. The next prompt aborts one still running, as the
+  real CLIs skip it when the next prompt comes first.
+- **One owner for each fact.** Whether a session has a model endpoint:
+  `modelEndpoint` (native `mock-codex` decides once per process, so
+  `account/read` and every thread agree). Which model a turn uses: the session's
+  explicit choice (`session/set_config_option`, or Codex `turn/start`'s
+  `model`), otherwise the launch. Whether `/models` was listed: one flag per
+  process, set once a listing was answered. `calls.jsonl` numbering: the file
+  itself.
+- **A refresh never returns a key the call already sent.** A call remembers the
+  newest credential version it was given and asks for one newer than that, so
+  a failed helper run followed by a refresh runs the helper again instead of
+  handing back the rejected cached key.
+- **Known limits.** One retry count is shared by every status in one call: the
+  recordings cover one failing status per call, and mixed sequences (500s then
+  529s) are not recorded. A helper process still running when its turn is
+  cancelled is not killed; it ends within its own 30 s timeout.
 
 ## Verification
 

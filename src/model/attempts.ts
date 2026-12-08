@@ -39,6 +39,7 @@ export interface CallState {
   readonly refreshedThisRound: boolean
   readonly refreshAfterWait: boolean
   readonly credential: number | null
+  readonly seen: number | null
   readonly ticket: number
   readonly sends: number
   readonly cancelled: boolean
@@ -57,6 +58,7 @@ export const initialCall: CallState = {
   refreshedThisRound: false,
   refreshAfterWait: false,
   credential: null,
+  seen: null,
   ticket: 1,
   sends: 0,
   cancelled: false,
@@ -80,7 +82,7 @@ function send(state: CallState): CallTransition {
 
 function refresh(state: CallState): CallTransition {
   const ticket = state.ticket + 1
-  return { state: { ...state, phase: "credential", ticket }, effects: [{ kind: "need", ticket, after: state.credential }] }
+  return { state: { ...state, phase: "credential", ticket }, effects: [{ kind: "need", ticket, after: state.seen }] }
 }
 
 function finish(state: CallState, outcome: CallOutcome): CallTransition {
@@ -92,7 +94,8 @@ export function stepCall(policy: RetryPolicy, state: CallState, event: CallEvent
   if (event.kind === "cancel") return finish({ ...state, cancelled: true }, { kind: "cancelled" })
   if (event.kind === "credential") {
     if (state.phase !== "credential" || event.ticket !== state.ticket) return { state, effects: [] }
-    return send({ ...state, credential: event.version })
+    const seen = event.version === null ? state.seen : state.seen === null ? event.version : Math.max(state.seen, event.version)
+    return send({ ...state, credential: event.version, seen })
   }
   if (event.kind === "waited") {
     if (state.phase !== "waiting") return { state, effects: [] }

@@ -6,7 +6,7 @@ import { accountFile, readLogin, removeLogin, type LoginState } from "../account
 import { type Scenario, type Step, parseScenario, turnFor } from "../fixtures/scenario.js"
 import { ControlFile } from "../eval/control.js"
 import { controlTap } from "../eval/tap.js"
-import { type ClientOptions, type LaunchSource, modelPort } from "../model/index.js"
+import { type ClientOptions, type LaunchSource, ModelClient, type ModelLaunch, type ModelListing, modelLaunch } from "../model/index.js"
 import { AUTH_REQUIRED, type ErrorFrame, type Profile } from "../profiles/profile.js"
 import { type Json, type JsonObject, Peer, RpcError } from "./jsonrpc.js"
 import { mcpServers, type McpServer } from "./mcp.js"
@@ -54,19 +54,27 @@ export function hostOptions(profile: Profile, options: AgentOptions): Partial<Tu
     ...(options.holdsAsks ? { holdsAsks: true } : {}),
     ...(options.acceptBeforePause ? { acceptBeforePause: true } : {}),
     ...(options.deadlines ? { deadlines: options.deadlines } : {}),
-    ...(options.model ? { model: options.model } : {}),
   }
+}
+
+export type ModelEndpoint = { readonly port: ModelPort } | { readonly launch: ModelLaunch } | null
+
+export function modelEndpoint(options: AgentOptions, source: Omit<LaunchSource, "env">): ModelEndpoint {
+  if (options.model) return { port: options.model }
+  const launch = modelLaunch(options.profile.agent, { ...source, env: options.env })
+  return launch ? { launch } : null
 }
 
 export function launchedModel(
   context: AgentContext,
   options: AgentOptions,
-  source: Omit<LaunchSource, "env">,
-  client: Pick<ClientOptions, "surface" | "listing"> = {},
+  endpoint: ModelEndpoint,
+  client: Pick<ClientOptions, "surface" | "listing" | "role"> = {},
 ): Pick<TurnHost, "loginFailure"> & { readonly model?: ModelPort } {
+  if (!endpoint) return { loginFailure: () => context.loginFailure() }
   const control = options.control !== undefined ? { control: options.control } : {}
-  const model = options.model ?? modelPort(options.profile.agent, { ...source, env: options.env }, { ...control, ...client })
-  return model ? { model, loginFailure: () => undefined } : { loginFailure: () => context.loginFailure() }
+  const model = "port" in endpoint ? endpoint.port : new ModelClient(endpoint.launch, { ...control, ...client })
+  return { model, loginFailure: () => undefined }
 }
 
 export function questionParams(step: QuestionStep, sessionId: string): JsonObject {
@@ -374,6 +382,7 @@ interface Live {
 
 export class MockAgent {
   private readonly sessions = new Map<string, Live>()
+  private readonly listing: ModelListing = { listed: false }
   private readonly context: AgentContext
   private takesQuestions = false
 
@@ -444,7 +453,7 @@ export class MockAgent {
     id: string,
     params: JsonObject,
     opening: "session/new" | "session/resume",
-    launched = launchedModel(this.context, this.options, { sessionParams: params }),
+    launched = launchedModel(this.context, this.options, modelEndpoint(this.options, { sessionParams: params }), { listing: this.listing }),
   ): Live {
     const cwd = String(params["cwd"] ?? process.cwd())
     const wire = new AcpWire(this.peer, this.profile, id, cwd, () => this.takesQuestions)
@@ -475,7 +484,7 @@ export class MockAgent {
   private newSession(params: JsonObject): Json {
     if (this.context.switched(ControlFile.SessionNew)) throw new RpcError(AUTH_REQUIRED.code, AUTH_REQUIRED.message)
     const id = randomUUID()
-    const launched = launchedModel(this.context, this.options, { sessionParams: params })
+    const launched = launchedModel(this.context, this.options, modelEndpoint(this.options, { sessionParams: params }), { listing: this.listing })
     if (this.profile.sessionNewNeedsLogin && !launched.model) this.requireLogin()
     const live = this.open(id, params, "session/new", launched)
     const result = this.profile.sessionNew(id, live.session.cwd)

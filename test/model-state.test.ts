@@ -33,6 +33,7 @@ interface Call {
   readonly rejected: { readonly credential: number | null; readonly refresh: boolean } | null
   readonly cancelled: boolean
   readonly inFlight: boolean
+  readonly sent: readonly number[]
 }
 
 interface World {
@@ -124,10 +125,11 @@ class Explorer {
       assert.ok(current.state.sends <= this.m.maxSends(this.policy), "sends stay within the policy's bound")
       if (current.rejected) {
         if (current.rejected.refresh && effect.credential !== null)
-          assert.notEqual(effect.credential, current.rejected.credential, "a retry that refreshes uses a newer credential")
+          assert.ok(!current.sent.includes(effect.credential), "a retry that refreshes uses a newer credential, never one the call already sent")
         if (!current.rejected.refresh) assert.equal(effect.credential, current.rejected.credential, "a retry that does not refresh keeps the credential")
       }
-      return { ...world, calls: { ...world.calls, [call]: { ...current, rejected: null, inFlight: true } } }
+      const sent = effect.credential === null ? current.sent : [...current.sent, effect.credential]
+      return { ...world, calls: { ...world.calls, [call]: { ...current, rejected: null, inFlight: true, sent } } }
     }
     if (effect.kind === "need") {
       const asked: World = { ...world, calls: { ...world.calls, [call]: { ...current, lastTicket: effect.ticket } } }
@@ -153,7 +155,7 @@ class Explorer {
     let world: World = { helper: this.m.initialHelper, calls: {}, now: 0, runs: [], highest: 0 }
     for (const call of CALLS) {
       const begun = this.m.startCall()
-      world = { ...world, calls: { ...world.calls, [call]: { state: begun.state, finished: 0, given: undefined, tickets: {}, lastTicket: 0, rejected: null, cancelled: false, inFlight: false } } }
+      world = { ...world, calls: { ...world.calls, [call]: { state: begun.state, finished: 0, given: undefined, tickets: {}, lastTicket: 0, rejected: null, cancelled: false, inFlight: false, sent: [] } } }
       for (const effect of begun.effects) world = this.effect(world, call, effect, { kind: "waited" })
     }
     return world
@@ -281,6 +283,13 @@ async function mutant(file: "attempts" | "credentials", from: string, to: string
 }
 
 const CONTROLS: readonly { readonly name: string; readonly file: "attempts" | "credentials"; readonly from: string; readonly to: string; readonly breaks: string }[] = [
+  {
+    name: "after a failed helper run the refresh asks only for something newer than nothing",
+    file: "attempts",
+    from: 'after: state.seen }',
+    to: 'after: state.credential }',
+    breaks: "never one the call already sent",
+  },
   {
     name: "a finished run that was superseded still hands out its credential",
     file: "credentials",

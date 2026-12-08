@@ -50,6 +50,7 @@ export interface ClientOptions {
   readonly control?: string
   readonly surface?: ModelSurface
   readonly listing?: ModelListing
+  readonly role?: "turn" | "background"
   readonly backoffScale?: number
   readonly now?: () => number
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
@@ -177,10 +178,11 @@ export class ModelClient implements ModelPort {
   private readonly scale: number
   private readonly fetcher: typeof fetch
   private readonly runHelper: (helper: HelperSpec, env: NodeJS.ProcessEnv) => Promise<string>
-  private seq: number
   private turns = 0
   private readonly listing: ModelListing
-  private turnModel: string | undefined
+  private owed: { readonly text: string; readonly model: string | undefined } | null = null
+  private background: AbortController | null = null
+  private backgroundDone: Promise<void> = Promise.resolve()
 
   constructor(
     readonly launch: ModelLaunch,
@@ -194,18 +196,7 @@ export class ModelClient implements ModelPort {
     this.scale = Number.isFinite(scale) && scale >= 0 ? scale : DEFAULT_BACKOFF_SCALE
     this.fetcher = options.fetch ?? fetch
     this.runHelper = options.runHelper ?? runHelperCommand
-    this.seq = this.existingCalls()
     this.listing = options.listing ?? { listed: false }
-  }
-
-  useModel(model: string | undefined): void {
-    this.turnModel = model === "" ? undefined : model
-  }
-
-  private existingCalls(): number {
-    if (!this.options.control) return 0
-    const file = join(this.options.control, "calls.jsonl")
-    return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).length : 0
   }
 
   private channel(purpose: Purpose): HelperCache {
@@ -219,10 +210,11 @@ export class ModelClient implements ModelPort {
   }
 
   private record(purpose: Purpose, path: string, status: number, key: string | null): void {
-    this.seq += 1
     if (!this.options.control) return
-    const line: CallLine = { seq: this.seq, path, credential: key === null ? "none" : this.credentialKind, status, purpose, key: fingerprint(key) }
-    appendFileSync(join(this.options.control, "calls.jsonl"), JSON.stringify(line) + "\n")
+    const file = join(this.options.control, "calls.jsonl")
+    const seq = (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).length : 0) + 1
+    const line: CallLine = { seq, path, credential: key === null ? "none" : this.credentialKind, status, purpose, key: fingerprint(key) }
+    appendFileSync(file, JSON.stringify(line) + "\n")
   }
 
   private async exchange(request: WireRequest, signal: AbortSignal): Promise<{ status: number; raw: string; cut: boolean }> {
@@ -250,7 +242,7 @@ export class ModelClient implements ModelPort {
     }
   }
 
-  private async attempt(purpose: Purpose, policy: RetryPolicy, text: string, signal: AbortSignal, step?: StepRequest): Promise<Answered> {
+  private async attempt(purpose: Purpose, policy: RetryPolicy, text: string, signal: AbortSignal, step?: StepRequest, model?: string): Promise<Answered> {
     const cache = this.channel(purpose)
     const values = new Map<number, string>()
     let transition: { state: CallState; effects: readonly CallEffect[] } = startCall()
@@ -282,7 +274,7 @@ export class ModelClient implements ModelPort {
           feed({ kind: "waited" })
         } else {
           key = effect.credential === null ? null : (values.get(effect.credential) ?? null)
-          request = buildRequest(this.turnModel === undefined ? this.launch : { ...this.launch, model: this.turnModel }, purpose, key, effect.attempt, this.ids, text, step)
+          request = buildRequest(model === undefined ? this.launch : { ...this.launch, model }, purpose, key, effect.attempt, this.ids, text, step)
           const answer = await this.exchange(request, signal)
           raw = answer.raw
           this.record(purpose, request.path, answer.status, key)
@@ -347,29 +339,55 @@ export class ModelClient implements ModelPort {
     return finalFrame(this.agent, { status, message: errorMessage(answered.raw, status), url: answered.request?.url ?? this.launch.baseUrl })
   }
 
-  async turn(text: string, signal: AbortSignal): Promise<TurnOpening> {
+  async turn(text: string, signal: AbortSignal, model?: string): Promise<TurnOpening> {
+    this.background?.abort()
+    this.background = null
+    this.owed = null
     this.turns += 1
     const policy = POLICIES[this.agent]
+    if (this.options.role === "background") return this.opening(await this.attempt("background", policy, text, signal, undefined, model))
     if (this.agent === "codex" && !this.listing.listed) {
+      for (let at = 0; at < 2; at += 1) {
+        const listed = await this.attempt("models", { ...policy, rules: {}, serverErrors: null }, "", signal)
+        if (listed.outcome.kind === "cancelled") throw new Cancelled()
+      }
       this.listing.listed = true
-      for (let at = 0; at < 2; at += 1) await this.attempt("models", { ...policy, rules: {}, serverErrors: null }, "", signal)
     }
-    let main = await this.attempt("turn", policy, text, signal)
+    let main = await this.attempt("turn", policy, text, signal, undefined, model)
     if (main.outcome.kind === "cancelled") throw new Cancelled()
     if (this.agent === "claude" && main.outcome.cut) {
-      const fallback = await this.attempt("fallback", { ...policy, rules: {}, serverErrors: null }, text, signal)
+      const fallback = await this.attempt("fallback", { ...policy, rules: {}, serverErrors: null }, text, signal, undefined, model)
       if (fallback.outcome.kind === "cancelled") throw new Cancelled()
       main = { ...fallback, usages: [...main.usages, ...fallback.usages] }
     }
-    if (this.agent === "claude" || (this.turns === 1 && (this.options.surface ?? "acp") === "acp")) {
-      const background = await this.attempt("background", policy, text, signal)
-      if (background.outcome.kind === "cancelled") throw new Cancelled()
-    }
-    const frame = this.final(main)
+    if (this.agent === "claude" || (this.turns === 1 && (this.options.surface ?? "acp") === "acp")) this.owed = { text, model }
+    return this.opening(main)
+  }
+
+  ended(): void {
+    const owed = this.owed
+    this.owed = null
+    if (!owed) return
+    const background = new AbortController()
+    this.background = background
+    const model = this.agent === "claude" ? owed.model : undefined
+    this.backgroundDone = this.attempt("background", POLICIES[this.agent], owed.text, background.signal, undefined, model)
+      .then(() => undefined, () => undefined)
+      .finally(() => {
+        if (this.background === background) this.background = null
+      })
+  }
+
+  idle(): Promise<void> {
+    return this.backgroundDone
+  }
+
+  private opening(answered: Answered): TurnOpening {
+    const frame = this.final(answered)
     if (frame?.kind === "error")
       return { failure: { kind: "fail", rpc: { code: -32603, data: { errorKind: frame.errorKind } }, message: frame.message, said: frame.said } }
     if (frame?.kind === "ended") return { ended: { text: frame.text } }
-    return { usage: acpUsage(this.launch.api, main.usages) }
+    return { usage: acpUsage(this.launch.api, answered.usages) }
   }
 }
 

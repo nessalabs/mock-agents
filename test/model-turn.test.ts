@@ -197,3 +197,12 @@ for (const agent of ["claude", "codex"] as const) {
     })
   }
 }
+
+test("claude direct: the background call comes after the turn has ended, after its model steps", async () => {
+  const played = await play("claude", "direct", [200], "default", stepScenario)
+  assert.equal(played.stop, "end_turn")
+  assert.deepEqual(
+    played.calls.map((line) => line["purpose"]),
+    ["turn", "step", "step", "background"],
+  )
+})

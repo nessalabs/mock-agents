@@ -86,6 +86,8 @@ async function replay(agent: "claude" | "codex", spec: Spec, control?: string): 
   try {
     for (let turn = 0; turn < (spec.turns ?? 1); turn += 1) {
       const result = await client.turn("say hi", new AbortController().signal)
+      client.ended()
+      await client.idle()
       results.push(opening(result))
       updates.push(...said(result))
     }
@@ -137,7 +139,7 @@ test("launch: Claude reads ANTHROPIC_BASE_URL with the session's apiKeyHelper, o
   assert.deepEqual(claudeArgvSettings(argv), { apiKeyHelper: '"$NESSA_TOKEN_HELPER" anthropic' })
   assert.equal(modelLaunch("claude", { env, argv })?.helper.command, '"$NESSA_TOKEN_HELPER" anthropic')
   assert.equal(modelLaunch("claude", { env, sessionParams: {} }), null, "no helper: no model endpoint")
-  assert.equal(modelLaunch("claude", { env: {}, sessionParams: params }), null, "no base URL: no model endpoint")
+  assert.throws(() => modelLaunch("claude", { env: {}, sessionParams: params }), /ANTHROPIC_BASE_URL/, "a helper with no base URL is refused, never sent to a real provider")
   assert.equal(modelLaunch("claude", { env: { ...env, ANTHROPIC_API_KEY: "leaked" }, sessionParams: {} }), null, "a key in the environment is not a credential")
 })
 

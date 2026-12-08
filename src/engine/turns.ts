@@ -66,7 +66,8 @@ export interface ModelCallResult {
 export interface ModelPort {
   call(request: ModelCallRequest, signal: AbortSignal): Promise<ModelCallResult>
   credential(signal: AbortSignal): Promise<string>
-  turn?(text: string, signal: AbortSignal): Promise<TurnOpening>
+  turn?(text: string, signal: AbortSignal, model?: string): Promise<TurnOpening>
+  ended?(): void
 }
 
 export type TurnOpening =
@@ -378,7 +379,13 @@ export class MockSession {
     }
   }
 
+  private chosenModel(): string | undefined {
+    const model = this.config.get("model")
+    return model === undefined || model === "" ? undefined : model
+  }
+
   private settle(turn: number, outcome: Outcome): void {
+    if (outcome.kind === "failed" || (outcome.kind === "stopped" && outcome.reason !== "cancelled")) this.host.model?.ended?.()
     const usage = this.usages.get(turn)
     const failure = this.failures.get(turn)
     this.prompts.delete(turn)
@@ -445,7 +452,7 @@ export class MockSession {
       if (login) throw new TurnFailure(login)
       const context: TurnContext = { saved: await this.facts(pending, steps, signal), lastMessage: undefined, usage: [] }
       if (signal.aborted) throw new TurnCancelled()
-      const opening = await this.host.model?.turn?.(pending.text, signal)
+      const opening = await this.host.model?.turn?.(pending.text, signal, this.chosenModel())
       if (signal.aborted) throw new TurnCancelled()
       if (opening && "failure" in opening) throw new TurnFailure(opening.failure)
       if (opening && "ended" in opening) {
@@ -753,12 +760,7 @@ export class MockSession {
     const model = this.host.model
     if (!model) throw new TurnFailure({ kind: "fail", message: NO_MODEL })
     const calls = current.calls ?? 1
-    const configured = context.saved["configuration"]
-    const chosen =
-      current.model ??
-      (typeof configured === "object" && configured !== null && !Array.isArray(configured) && typeof configured["model"] === "string" && configured["model"] !== ""
-        ? configured["model"]
-        : undefined)
+    const chosen = current.model ?? this.chosenModel()
     const request: ModelCallRequest = {
       text: asText(filled(current.text ?? "${prompt.text}", context.saved)),
       ...(chosen !== undefined ? { model: chosen } : {}),
