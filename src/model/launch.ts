@@ -83,7 +83,12 @@ export function codexLaunch(env: NodeJS.ProcessEnv): ModelLaunch | null {
   const home = codexHome(env)
   const path = join(home, "config.toml")
   if (!existsSync(path)) return null
-  const config = parseToml(readFileSync(path, "utf8"))
+  let config: ReturnType<typeof parseToml>
+  try {
+    config = parseToml(readFileSync(path, "utf8"))
+  } catch {
+    return null
+  }
   const id = config["model_provider"]
   if (typeof id !== "string") return null
   const provider = tableAt(config, "model_providers", id)

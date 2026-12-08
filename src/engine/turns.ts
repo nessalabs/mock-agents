@@ -389,7 +389,9 @@ export class MockSession {
 
   private settle(turn: number, outcome: Outcome): void {
     const opened = this.modelTurns.delete(turn)
-    if (opened && (outcome.kind === "failed" || (outcome.kind === "stopped" && outcome.reason !== "cancelled"))) setImmediate(() => this.host.model?.ended?.())
+    if (opened && (outcome.kind === "failed" || (outcome.kind === "stopped" && outcome.reason !== "cancelled"))) setImmediate(() => {
+        if (this.current() === undefined) this.host.model?.ended?.()
+      })
     const usage = this.usages.get(turn)
     const failure = this.failures.get(turn)
     this.prompts.delete(turn)
