@@ -6,9 +6,9 @@ import { type Profile, clone, mcpHandshake, recording, resultOf } from "./profil
 const frames = recording("codex-acp-1.12.0.handshake.json")
 
 const MODES = [
-  { id: "read-only", name: "Read Only", description: "Codex can read files and answer questions." },
-  { id: "auto", name: "Default", description: "Codex can read and edit files in the workspace." },
-  { id: "agent-full-access", name: "Full Access", description: "Codex can edit files and run commands without asking." },
+  { id: "read-only", name: "Ask for approval", description: "Always ask to edit external files and use the internet", _meta: { kind: "standard" } },
+  { id: "agent", name: "Approve for me", description: "Only ask for actions detected as potentially unsafe", _meta: { kind: "auto_review" } },
+  { id: "agent-full-access", name: "Full access", description: "Unrestricted access to the internet and any file on your computer", _meta: { kind: "full_access" } },
 ]
 
 export const codex: Profile = {
@@ -21,6 +21,7 @@ export const codex: Profile = {
   steering: { idle: "start-turn", asking: "inject" },
   sessionNewNeedsLogin: true,
   fullAccessMode: "agent-full-access",
+  refusesUnknownMode: true,
   mcpHandshake: mcpHandshake("codex"),
   accountVariable: "CODEX_HOME",
   initialize: () => clone(resultOf(frames, 1)),
@@ -32,15 +33,16 @@ export const codex: Profile = {
 
   sessionNew: (sessionId: string) => ({
     sessionId,
-    modes: { currentModeId: "auto", availableModes: MODES },
+    modes: { availableModes: MODES, currentModeId: "agent" },
     configOptions: [
       {
         id: "mode",
         name: "Mode",
+        description: "Approval and sandboxing preset for the session",
         category: "mode",
         type: "select",
-        currentValue: "auto",
-        options: MODES.map(({ id, name, description }) => ({ value: id, name, description })),
+        currentValue: "agent",
+        options: MODES.map(({ id, name, description, _meta }) => ({ value: id, name, description, _meta })),
       },
       {
         id: "model",

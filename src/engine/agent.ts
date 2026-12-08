@@ -618,7 +618,7 @@ export class MockAgent {
 
   private setMode(params: JsonObject): Json {
     const { session } = this.live(params)
-    const asked = String(params["modeId"] ?? "")
+    const asked = this.offeredMode(session, params["modeId"])
     const elsewhere = this.context.switched(ControlFile.ModeElsewhere) ? this.otherMode(session, asked) : undefined
     session.mode = elsewhere ?? asked
     this.peer.notify("session/update", {
@@ -628,12 +628,20 @@ export class MockAgent {
     return {}
   }
 
-  private otherMode(session: MockSession, asked: string): string | undefined {
+  private modeIds(session: MockSession): string[] {
     const modes = this.view(session)["modes"]
     const available = typeof modes === "object" && modes !== null && !Array.isArray(modes) ? modes["availableModes"] : undefined
-    if (!Array.isArray(available)) return undefined
-    const ids = available.flatMap((mode) => (typeof mode === "object" && mode !== null && !Array.isArray(mode) && typeof mode["id"] === "string" ? [mode["id"]] : []))
-    return ids.find((id) => id !== asked && id !== session.mode)
+    if (!Array.isArray(available)) return []
+    return available.flatMap((mode) => (typeof mode === "object" && mode !== null && !Array.isArray(mode) && typeof mode["id"] === "string" ? [mode["id"]] : []))
+  }
+
+  private offeredMode(session: MockSession, asked: Json | undefined): string {
+    if (this.profile.refusesUnknownMode && (typeof asked !== "string" || !this.modeIds(session).includes(asked))) throw new RpcError(-32602, "Invalid params")
+    return String(asked ?? "")
+  }
+
+  private otherMode(session: MockSession, asked: string): string | undefined {
+    return this.modeIds(session).find((id) => id !== asked && id !== session.mode)
   }
 
   private setConfig(params: JsonObject): Json {
@@ -641,7 +649,7 @@ export class MockAgent {
     const id = String(params["configId"] ?? "")
     const value = String(params["value"] ?? "")
     if (id === "model" && this.context.switched(ControlFile.Model)) throw new RpcError(-32603, "Internal error")
-    if (id === "mode") session.mode = value
+    if (id === "mode") session.mode = this.offeredMode(session, params["value"])
     else session.config.set(id, value)
     const live = this.sessions.get(session.id)
     if (id === "model" && live?.fallbackModel !== undefined) live.runningModel = value === "" || value === "default" ? live.fallbackModel : value
