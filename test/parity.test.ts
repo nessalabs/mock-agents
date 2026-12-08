@@ -569,3 +569,22 @@ test("mock-quokka is installed as a command", () => {
   assert.ok(existsSync(new URL("../src/cli/mock-quokka.js", import.meta.url)))
   mkdirSync(folder("unused"), { recursive: true })
 })
+
+test("mock-claude runs the model and permission mode a client names in session/new, as claude-agent-acp does", async () => {
+  const client = new Client("claude", ["--assume-signed-in"], {})
+  await client.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
+  const opened = (await client.call("session/new", {
+    cwd: folder("cwd"),
+    mcpServers: [],
+    _meta: { claudeCode: { options: { model: "claude-opus-5-5", permissionMode: "acceptEdits" } } },
+  })) as JsonObject
+  const options = opened["configOptions"] as JsonObject[]
+  const model = options.find((option) => option["id"] === "model")
+  assert.equal(model?.["currentValue"], "claude-opus-5-5")
+  assert.ok((model?.["options"] as JsonObject[]).some((choice) => choice["value"] === "claude-opus-5-5"))
+  assert.equal(options.find((option) => option["id"] === "mode")?.["currentValue"], "acceptEdits")
+  assert.equal((opened["modes"] as JsonObject)["currentModeId"], "acceptEdits")
+  const plain = (await client.call("session/new", { cwd: folder("cwd"), mcpServers: [] })) as JsonObject
+  assert.equal((plain["configOptions"] as JsonObject[]).find((option) => option["id"] === "model")?.["currentValue"], "default")
+  await client.stop()
+})

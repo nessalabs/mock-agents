@@ -492,6 +492,9 @@ export class MockAgent {
     const meta = params["_meta"]
     const systemPrompt = typeof meta === "object" && meta !== null && !Array.isArray(meta) ? meta["systemPrompt"] : undefined
     if (typeof systemPrompt === "string") session.systemPrompt = systemPrompt
+    const requested = this.profile.requested?.(params) ?? {}
+    if (requested.model !== undefined) session.config.set("model", requested.model)
+    if (requested.mode !== undefined) session.mode = requested.mode
     const live: Live = { session, wire }
     this.sessions.set(id, live)
     return live
@@ -503,11 +506,11 @@ export class MockAgent {
     const launched = launchedModel(this.context, this.options, modelEndpoint(this.options, { sessionParams: params }), { listing: this.listing })
     if (this.profile.sessionNewNeedsLogin && launched.launchModel === undefined) this.requireLogin()
     const live = this.open(id, params, "session/new", launched)
-    const result = this.profile.sessionNew(id, live.session.cwd)
-    const modes = result["modes"]
-    if (typeof modes === "object" && modes !== null && !Array.isArray(modes)) {
+    const modes = this.profile.sessionNew(id, live.session.cwd)["modes"]
+    if (live.session.mode === null && typeof modes === "object" && modes !== null && !Array.isArray(modes)) {
       live.session.mode = String(modes["currentModeId"] ?? "")
     }
+    const result = this.view(live.session)
     const later = this.profile.sessionNotifications(id)
     if (later.length > 0) setImmediate(() => later.forEach((update) => this.peer.notify("session/update", update)))
     return result
@@ -550,7 +553,10 @@ export class MockAgent {
         if (typeof option !== "object" || option === null || Array.isArray(option)) return option
         const id = String(option["id"] ?? "")
         const value = id === "mode" && session.mode !== null ? session.mode : session.config.get(id)
-        return value === undefined ? option : { ...option, currentValue: value }
+        if (value === undefined) return option
+        const choices = option["options"]
+        const listed = !Array.isArray(choices) || choices.some((choice) => typeof choice === "object" && choice !== null && !Array.isArray(choice) && choice["value"] === value)
+        return listed ? { ...option, currentValue: value } : { ...option, currentValue: value, options: [...choices, { value, name: value }] }
       })
     }
     return result

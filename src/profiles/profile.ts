@@ -37,6 +37,7 @@ export interface Profile {
   readonly mcpCallMeta?: (id: string) => JsonObject
   readonly accountVariable?: string
   readonly modeIsModel?: boolean
+  readonly requested?: (params: JsonObject) => { readonly model?: string; readonly mode?: string }
 }
 
 export const AUTH_REQUIRED: ErrorFrame = { code: -32000, message: "Authentication required" }
