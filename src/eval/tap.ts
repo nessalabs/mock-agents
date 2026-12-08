@@ -1,6 +1,7 @@
 import { appendFileSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import type { Json, JsonObject, Tap } from "../engine/jsonrpc.js"
+import { adversarialOf } from "../model/adversarial.js"
 import { ControlFile, type FaultsFile, type FrameLine } from "./control.js"
 
 export function seeded(seed: number): () => number {
@@ -23,25 +24,19 @@ function faultsOf(value: unknown): FaultsFile {
     Array.isArray(range) && range.length === 2 && range.every((each) => Number.isFinite(each) && (each as number) >= 0) && (range[0] as number) <= (range[1] as number)
       ? ([range[0] as number, range[1] as number] as const)
       : undefined
+  const adversary = adversarialOf(raw["adversarial"])
   return {
     ...(delay ? { frames: { delayMs: delay } } : {}),
     ...(raw["crash"] === true ? { crash: true } : {}),
     ...(raw["hang"] === true ? { hang: true } : {}),
+    ...(adversary ? { adversarial: adversary } : {}),
   }
 }
 
-export class ControlTap implements Tap {
-  private seq = 0
-  private unwritable = false
-  private waiting = 0
-  private chain: Promise<void> = Promise.resolve()
+export class FaultsReader {
   private read: { readonly mtimeMs: number; readonly faults: FaultsFile } = { mtimeMs: -1, faults: {} }
 
-  constructor(
-    private readonly control: string,
-    private readonly exit: (code: number) => void,
-    private readonly random: () => number,
-  ) {}
+  constructor(private readonly control: string) {}
 
   faults(): FaultsFile {
     const file = join(this.control, ControlFile.Faults)
@@ -62,6 +57,33 @@ export class ControlTap implements Tap {
       this.read = { mtimeMs, faults }
     }
     return this.read.faults
+  }
+}
+
+const readers = new Map<string, FaultsReader>()
+
+export function faultsReader(control: string): FaultsReader {
+  const known = readers.get(control)
+  if (known) return known
+  const reader = new FaultsReader(control)
+  readers.set(control, reader)
+  return reader
+}
+
+export class ControlTap implements Tap {
+  private seq = 0
+  private unwritable = false
+  private waiting = 0
+  private chain: Promise<void> = Promise.resolve()
+
+  constructor(
+    private readonly control: string,
+    private readonly exit: (code: number) => void,
+    private readonly random: () => number,
+  ) {}
+
+  faults(): FaultsFile {
+    return faultsReader(this.control).faults()
   }
 
   private record(direction: FrameLine["direction"], frame: JsonObject): void {

@@ -42,6 +42,8 @@ export interface SessionState {
   readonly held: readonly number[]
   readonly nextChild: number
   readonly children: readonly Child[]
+  readonly granted: readonly number[]
+  readonly rogue: readonly number[]
 }
 
 export type Outcome =
@@ -57,7 +59,9 @@ export type SessionEvent =
   | { readonly kind: "spawn"; readonly turn: number; readonly outlives: boolean }
   | { readonly kind: "exited"; readonly child: number }
   | { readonly kind: "await-cancel"; readonly turn: number }
-  | { readonly kind: "cancel" }
+  | { readonly kind: "cancel"; readonly continues?: boolean }
+  | { readonly kind: "rogue-start"; readonly turn: number }
+  | { readonly kind: "rogue-done"; readonly turn: number }
   | { readonly kind: "finish"; readonly turn: number; readonly reason: StopReason }
   | { readonly kind: "fail"; readonly turn: number; readonly error: string }
   | { readonly kind: "close" }
@@ -79,6 +83,8 @@ export type Effect =
   | { readonly kind: "reap"; readonly child: number }
   | { readonly kind: "leave"; readonly child: number }
   | { readonly kind: "gone"; readonly child: number }
+  | { readonly kind: "rogue"; readonly turn: number }
+  | { readonly kind: "stop-rogue"; readonly turn: number }
 
 export interface Transition {
   readonly state: SessionState
@@ -96,6 +102,8 @@ export const initialSession: SessionState = {
   held: [],
   nextChild: 1,
   children: [],
+  granted: [],
+  rogue: [],
 }
 
 export function currentTurn(state: SessionState): number | undefined {
@@ -104,6 +112,10 @@ export function currentTurn(state: SessionState): number | undefined {
 
 export function mayEmit(state: SessionState, turn: number): boolean {
   return currentTurn(state) === turn && !state.cancelled && !state.closed
+}
+
+export function mayAct(state: SessionState, turn: number): boolean {
+  return mayEmit(state, turn) || (state.rogue.includes(turn) && !state.closed)
 }
 
 function settleCurrent(state: SessionState, outcome: Outcome): Transition {
@@ -250,7 +262,7 @@ export function step(
           : []
       const kept = queue === "cancel-all" ? [] : state.queued
       if (state.cancelled) return { state: { ...state, queued: kept }, effects: dropped }
-      const marked = { ...state, cancelled: true, queued: kept }
+      const marked = { ...state, cancelled: true, queued: kept, granted: event.continues ? [...state.granted, phase.turn] : state.granted }
       if (phase.kind === "awaiting-cancel") {
         const ended = settleCurrent(marked, { kind: "stopped", reason: "cancelled" })
         return { state: ended.state, effects: [...dropped, ...ended.effects] }
@@ -285,6 +297,20 @@ export function step(
       if (state.cancelled) return settleCurrent(state, { kind: "stopped", reason: "cancelled" })
       return settleCurrent(state, { kind: "failed", error: event.error })
     }
+    case "rogue-start": {
+      if (!state.granted.includes(event.turn) || currentTurn(state) === event.turn || state.queued.includes(event.turn)) return { state, effects: [] }
+      return {
+        state: { ...state, granted: state.granted.filter((turn) => turn !== event.turn), rogue: [...state.rogue, event.turn] },
+        effects: [{ kind: "rogue", turn: event.turn }],
+      }
+    }
+    case "rogue-done": {
+      if (!state.granted.includes(event.turn) && !state.rogue.includes(event.turn)) return { state, effects: [] }
+      return {
+        state: { ...state, granted: state.granted.filter((turn) => turn !== event.turn), rogue: state.rogue.filter((turn) => turn !== event.turn) },
+        effects: [],
+      }
+    }
     case "close": {
       if (state.closed) return { state, effects: [] }
       const refusals: Effect[] = state.queued.map((turn) => ({
@@ -296,12 +322,13 @@ export function step(
       const reaped: Effect[] = state.children.map((child): Effect =>
         child.outlives ? { kind: "leave", child: child.id } : { kind: "reap", child: child.id },
       )
-      const closed: SessionState = { ...state, closed: true, queued: [], held: [], children: [] }
-      if (phase.kind === "idle") return { state: closed, effects: [...reaped, ...refusals] }
+      const stopped: Effect[] = state.rogue.map((turn) => ({ kind: "stop-rogue", turn }))
+      const closed: SessionState = { ...state, closed: true, queued: [], held: [], children: [], granted: [], rogue: [] }
+      if (phase.kind === "idle") return { state: closed, effects: [...stopped, ...reaped, ...refusals] }
       const withdraw: Effect[] =
         phase.kind === "asking" ? [{ kind: "withdraw", turn: phase.turn, ask: phase.ask }] : []
       const ended = settleCurrent({ ...closed, cancelled: true }, { kind: "stopped", reason: "cancelled" })
-      return { state: ended.state, effects: [...withdraw, ...forgotten, ...reaped, ...ended.effects, ...refusals] }
+      return { state: ended.state, effects: [...withdraw, ...forgotten, ...stopped, ...reaped, ...ended.effects, ...refusals] }
     }
     case "steer":
       return steer(state, queue, steering)

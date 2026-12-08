@@ -147,8 +147,12 @@ caps near 32 s, so a full Claude ladder takes about three minutes.
    that refreshes uses a new key and one that does not keeps it; sends stay
    within the ladder; a failed answer ends the call only when its ladder is
    spent; a call finishes once, and a cancelled call sends nothing more.
-   Eleven negative controls each remove one guard from the compiled reducers and
-   must fail the exploration on their own rule.
+   The same ladders are explored with the credential pinned (`staleCredential`,
+   [eval-seam.md](eval-seam.md#adversarial-behaviour)): once the helper gave
+   a credential it never runs again and every request carries that first
+   credential, and the first credential stays the first. Fourteen negative
+   controls each remove one guard from the compiled reducers and must fail
+   the exploration on their own rule.
 2. **Differential test** (`test/model-client.test.ts`). Every recorded case is
    replayed by the mock against the same loopback provider. The turn's
    requests must match one for one: method, path, status or cut, which
