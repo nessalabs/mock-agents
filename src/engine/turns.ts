@@ -362,7 +362,7 @@ export class MockSession {
       case "reap": {
         const child = this.children.get(effect.child)
         this.children.delete(effect.child)
-        if (child?.pid === undefined) return
+        if (child?.pid === undefined || !groupAlive(child.pid)) return
         try {
           process.kill(-child.pid, "SIGKILL")
         } catch {

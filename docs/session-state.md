@@ -65,9 +65,11 @@ only the open ask's own answer resumes the turn. They differ in two ways:
 
 A `run` step with `background` starts a child process the session holds. A
 turn that may no longer send updates starts none. A child that never
-started, or an outliving one that exits, is let go (`gone`). An owned child
-runs in a process group of its own and is held until the close, even after
-its script exits, since what it started may still run. The reducer decides
+started, an outliving one that exits, or an owned one whose whole process
+group is gone when its script exits, is let go (`gone`). An owned child
+runs in a process group of its own and is otherwise held until the close,
+since what it started may still run; the close kills the group only if
+something in it still runs. The reducer decides
 every child's fate; the agent only keeps the process for the id `spawned`
 gave and drops it on `reap`, `leave` or `gone`. Reaping kills the child's
 whole group. When the session closes, which includes the agent's input
