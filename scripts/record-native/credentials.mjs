@@ -132,7 +132,7 @@ export async function provider(api, plan, log) {
         res.writeHead(404, { "content-type": "application/json" }).end(JSON.stringify(errorBody(api, 404)))
         return
       }
-      responses(res, body?.model ?? "mock-model", String(mainCount), [{ chunks: ["Recorded reply."] }], true)
+      responses(res, body?.model ?? "mock-model", String(mainCount), [{ chunks: ["Recorded reply."] }], body?.stream !== false)
     })
   })
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))

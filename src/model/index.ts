@@ -1,4 +1,6 @@
-export type { CredentialKind, ModelCallRequest, ModelCallResult, TurnOpening, CallLine, ClientOptions } from "./client.js"
+import { ModelClient, type ClientOptions } from "./client.js"
+import { modelLaunch, type LaunchSource } from "./launch.js"
+export type { CredentialKind, ModelCallRequest, ModelCallResult, TurnOpening, CallLine, ClientOptions, ModelListing, ModelSurface } from "./client.js"
 export { ModelClient, createModelClient, fingerprint, BACKOFF_SCALE_ENV, DEFAULT_BACKOFF_SCALE } from "./client.js"
 export type { ModelLaunch, LaunchSource, ModelAgent, WireApi, HelperSpec } from "./launch.js"
 export { modelLaunch, claudeLaunch, codexLaunch, claudeArgvSettings, claudeSessionSettings } from "./launch.js"
@@ -10,3 +12,8 @@ export interface ModelRequest {
 }
 
 export type AdversarialFaults = { readonly [behaviour: string]: boolean }
+
+export function modelPort(agent: string, source: LaunchSource, options: ClientOptions = {}): ModelClient | undefined {
+  const launch = modelLaunch(agent, source)
+  return launch ? new ModelClient(launch, options) : undefined
+}

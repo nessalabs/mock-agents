@@ -24,33 +24,12 @@ import {
   textOf,
 } from "./wire.js"
 
+import type { Failure, ModelCallRequest, ModelCallResult, ModelPort, TurnOpening } from "../engine/turns.js"
+
+export type { ModelCallRequest, ModelCallResult, TurnOpening }
+
 export type CredentialKind = "apiKeyHelper" | "authCommand" | "none"
 
-export interface ModelCallRequest {
-  readonly text: string
-  readonly model?: string
-  readonly tools: readonly string[]
-  readonly stream: boolean
-  readonly retries: number
-}
-
-export interface ModelCallResult {
-  readonly status: number
-  readonly complete: boolean
-  readonly cut: boolean
-  readonly text: string
-  readonly usage?: JsonObject
-  readonly [field: string]: Json | undefined
-}
-
-export interface TurnFailure {
-  readonly kind: "fail"
-  readonly rpc: { readonly code: number; readonly data: JsonObject }
-  readonly message: string
-  readonly said: string
-}
-
-export type TurnOpening = { readonly usage?: JsonObject } | { readonly failure: TurnFailure } | { readonly ended: { readonly text: string } }
 
 export interface CallLine {
   readonly seq: number
@@ -61,8 +40,16 @@ export interface CallLine {
   readonly key: string
 }
 
+export type ModelSurface = "acp" | "native"
+
+export interface ModelListing {
+  listed: boolean
+}
+
 export interface ClientOptions {
   readonly control?: string
+  readonly surface?: ModelSurface
+  readonly listing?: ModelListing
   readonly backoffScale?: number
   readonly now?: () => number
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
@@ -180,7 +167,7 @@ interface Answered {
   readonly key: string | null
 }
 
-export class ModelClient {
+export class ModelClient implements ModelPort {
   readonly agent: ModelLaunch["agent"]
   readonly credentialKind: CredentialKind
   private readonly channels = new Map<Purpose, HelperCache>()
@@ -192,6 +179,8 @@ export class ModelClient {
   private readonly runHelper: (helper: HelperSpec, env: NodeJS.ProcessEnv) => Promise<string>
   private seq: number
   private turns = 0
+  private readonly listing: ModelListing
+  private turnModel: string | undefined
 
   constructor(
     readonly launch: ModelLaunch,
@@ -206,6 +195,11 @@ export class ModelClient {
     this.fetcher = options.fetch ?? fetch
     this.runHelper = options.runHelper ?? runHelperCommand
     this.seq = this.existingCalls()
+    this.listing = options.listing ?? { listed: false }
+  }
+
+  useModel(model: string | undefined): void {
+    this.turnModel = model === "" ? undefined : model
   }
 
   private existingCalls(): number {
@@ -288,7 +282,7 @@ export class ModelClient {
           feed({ kind: "waited" })
         } else {
           key = effect.credential === null ? null : (values.get(effect.credential) ?? null)
-          request = buildRequest(this.launch, purpose, key, effect.attempt, this.ids, text, step)
+          request = buildRequest(this.turnModel === undefined ? this.launch : { ...this.launch, model: this.turnModel }, purpose, key, effect.attempt, this.ids, text, step)
           const answer = await this.exchange(request, signal)
           raw = answer.raw
           this.record(purpose, request.path, answer.status, key)
@@ -356,8 +350,10 @@ export class ModelClient {
   async turn(text: string, signal: AbortSignal): Promise<TurnOpening> {
     this.turns += 1
     const policy = POLICIES[this.agent]
-    if (this.agent === "codex" && this.turns === 1)
+    if (this.agent === "codex" && !this.listing.listed) {
+      this.listing.listed = true
       for (let at = 0; at < 2; at += 1) await this.attempt("models", { ...policy, rules: {}, serverErrors: null }, "", signal)
+    }
     let main = await this.attempt("turn", policy, text, signal)
     if (main.outcome.kind === "cancelled") throw new Cancelled()
     if (this.agent === "claude" && main.outcome.cut) {
@@ -365,7 +361,7 @@ export class ModelClient {
       if (fallback.outcome.kind === "cancelled") throw new Cancelled()
       main = { ...fallback, usages: [...main.usages, ...fallback.usages] }
     }
-    if (this.agent === "claude" || this.turns === 1) {
+    if (this.agent === "claude" || (this.turns === 1 && (this.options.surface ?? "acp") === "acp")) {
       const background = await this.attempt("background", policy, text, signal)
       if (background.outcome.kind === "cancelled") throw new Cancelled()
     }

@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { AgentContext, type AgentOptions, hostOptions } from "../engine/agent.js"
+import { ModelClient, type ModelListing, modelLaunch } from "../model/index.js"
+import { AgentContext, type AgentOptions, hostOptions, launchedModel } from "../engine/agent.js"
 import { type Json, type JsonObject, Peer, RpcError } from "../engine/jsonrpc.js"
 import { unifiedDiff } from "../engine/diff.js"
 import { type McpServer } from "../engine/mcp.js"
@@ -14,6 +15,7 @@ import {
   type Failure,
   MockSession,
   type PermissionStep,
+  type ModelPort,
   type Settled,
   type ToolStep,
   type TurnHost,
@@ -97,6 +99,7 @@ interface ThreadState {
   readonly id: string
   readonly session: MockSession
   readonly wire: CodexWire
+  readonly model: ModelPort | undefined
   fullAccess: boolean
   subscribed: boolean
 }
@@ -392,6 +395,7 @@ export class CodexAppServer {
   private readonly threads = new Map<string, ThreadState>()
   private readonly home: string
   private readonly defaultModel: string
+  private readonly listing: ModelListing = { listed: false }
 
   constructor(
     private readonly peer: Peer,
@@ -441,6 +445,7 @@ export class CodexAppServer {
   }
 
   private account(): Json {
+    if (modelLaunch(this.options.profile.agent, { env: this.options.env })) return { account: null, requiresOpenaiAuth: false }
     const login = this.context.login()
     if (login.kind === "signed-in" || login.kind === "expired") {
       const account =
@@ -456,16 +461,17 @@ export class CodexAppServer {
     const existing = this.threads.get(id)
     if (!existing) {
       const wire = new CodexWire(this.peer, id, cwd)
+      const launched = launchedModel(this.context, this.options, {}, { surface: "native", listing: this.listing })
       const host: TurnHost = {
         queue: "refuse",
         steps: (text) => this.context.steps(text),
-        loginFailure: () => this.context.loginFailure(),
         fullAccess: () => this.threads.get(id)?.fullAccess ?? false,
         exit: (code) => this.exit(code),
         ...hostOptions(this.options.profile, this.options),
+        ...launched,
       }
       const session = new MockSession(id, cwd, serversFrom(object(params["config"])), host, wire)
-      this.threads.set(id, { id, session, wire, fullAccess: false, subscribed: false })
+      this.threads.set(id, { id, session, wire, model: launched.model, fullAccess: false, subscribed: false })
     }
     const state = this.threads.get(id)
     if (state) state.subscribed = true
@@ -496,6 +502,7 @@ export class CodexAppServer {
       return { turn: { id: thread.wire.turnId(running), items: [], itemsView: "notLoaded", status: "inProgress", error: null, startedAt: null, completedAt: null, durationMs: null } }
     }
     thread.fullAccess = params["approvalPolicy"] === "never"
+    if (thread.model instanceof ModelClient) thread.model.useModel(typeof params["model"] === "string" ? params["model"] : undefined)
     const turnId = thread.wire.nextTurnId()
     thread.session.prompt(text)
     return { turn: { id: turnId, items: [], itemsView: "notLoaded", status: "inProgress", error: null, startedAt: null, completedAt: null, durationMs: null } }

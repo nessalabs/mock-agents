@@ -6,6 +6,7 @@ import { accountFile, readLogin, removeLogin, type LoginState } from "../account
 import { type Scenario, type Step, parseScenario, turnFor } from "../fixtures/scenario.js"
 import { ControlFile } from "../eval/control.js"
 import { controlTap } from "../eval/tap.js"
+import { type ClientOptions, type LaunchSource, modelPort } from "../model/index.js"
 import { AUTH_REQUIRED, type ErrorFrame, type Profile } from "../profiles/profile.js"
 import { type Json, type JsonObject, Peer, RpcError } from "./jsonrpc.js"
 import { mcpServers, type McpServer } from "./mcp.js"
@@ -55,6 +56,17 @@ export function hostOptions(profile: Profile, options: AgentOptions): Partial<Tu
     ...(options.deadlines ? { deadlines: options.deadlines } : {}),
     ...(options.model ? { model: options.model } : {}),
   }
+}
+
+export function launchedModel(
+  context: AgentContext,
+  options: AgentOptions,
+  source: Omit<LaunchSource, "env">,
+  client: Pick<ClientOptions, "surface" | "listing"> = {},
+): Pick<TurnHost, "loginFailure"> & { readonly model?: ModelPort } {
+  const control = options.control !== undefined ? { control: options.control } : {}
+  const model = options.model ?? modelPort(options.profile.agent, { ...source, env: options.env }, { ...control, ...client })
+  return model ? { model, loginFailure: () => undefined } : { loginFailure: () => context.loginFailure() }
 }
 
 export function questionParams(step: QuestionStep, sessionId: string): JsonObject {
@@ -428,7 +440,12 @@ export class MockAgent {
     if (login.kind !== "signed-in") throw new RpcError(AUTH_REQUIRED.code, AUTH_REQUIRED.message)
   }
 
-  private open(id: string, params: JsonObject, opening: "session/new" | "session/resume"): Live {
+  private open(
+    id: string,
+    params: JsonObject,
+    opening: "session/new" | "session/resume",
+    launched = launchedModel(this.context, this.options, { sessionParams: params }),
+  ): Live {
     const cwd = String(params["cwd"] ?? process.cwd())
     const wire = new AcpWire(this.peer, this.profile, id, cwd, () => this.takesQuestions)
     const host: TurnHost = {
@@ -436,10 +453,10 @@ export class MockAgent {
       ...(this.profile.steering ? { steering: this.profile.steering } : {}),
       steps: (text, blocks) => this.context.steps(text, blocks),
       ...this.options.fixture,
-      loginFailure: () => this.context.loginFailure(),
       fullAccess: (session) => this.profile.fullAccessMode !== null && session.mode === this.profile.fullAccessMode,
       exit: (code) => this.exit(code),
       ...hostOptions(this.profile, this.options),
+      ...launched,
       configuration: (session) => this.configuration(session),
     }
     const servers = mcpServers(params["mcpServers"] ?? [])
@@ -457,9 +474,10 @@ export class MockAgent {
 
   private newSession(params: JsonObject): Json {
     if (this.context.switched(ControlFile.SessionNew)) throw new RpcError(AUTH_REQUIRED.code, AUTH_REQUIRED.message)
-    if (this.profile.sessionNewNeedsLogin) this.requireLogin()
     const id = randomUUID()
-    const live = this.open(id, params, "session/new")
+    const launched = launchedModel(this.context, this.options, { sessionParams: params })
+    if (this.profile.sessionNewNeedsLogin && !launched.model) this.requireLogin()
+    const live = this.open(id, params, "session/new", launched)
     const result = this.profile.sessionNew(id, live.session.cwd)
     const modes = result["modes"]
     if (typeof modes === "object" && modes !== null && !Array.isArray(modes)) {

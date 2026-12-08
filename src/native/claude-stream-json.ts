@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
-import { AgentContext, type AgentOptions, hostOptions } from "../engine/agent.js"
+import { AgentContext, type AgentOptions, hostOptions, launchedModel } from "../engine/agent.js"
 import { hunk } from "../engine/diff.js"
 import type { Json, JsonObject } from "../engine/jsonrpc.js"
 import type { McpServer } from "../engine/mcp.js"
@@ -378,9 +378,11 @@ class ClaudeWire implements TurnWire {
   private failure(turn: number, failure: Failure): void {
     this.closeMessage(null)
     const shape = FAILURES[failure.kind]
-    const text = failure.kind === "fail" ? failure.message : shape.text
+    const text = failure.kind === "fail" ? (failure.said ?? failure.message) : shape.text
+    const named = object(failure.rpc?.data)["errorKind"]
+    const error = typeof named === "string" ? named : shape.error
     const message = { ...this.apiMessage([{ type: "text", text }], "stop_sequence"), model: "<synthetic>", usage: { input_tokens: 0, output_tokens: 0 } }
-    this.frame({ type: "assistant", message, parent_tool_use_id: null, error: shape.error, is_api_error_message: true })
+    this.frame({ type: "assistant", message, parent_tool_use_id: null, error, is_api_error_message: true })
     this.result(turn, {
       subtype: "success",
       is_error: true,
@@ -456,10 +458,10 @@ export function serveClaudeStreamJson(options: AgentOptions, argv: readonly stri
   const host: TurnHost = {
     queue: "keep",
     steps: (text) => context.steps(text),
-    loginFailure: () => context.loginFailure(),
     fullAccess: () => wire.permissionMode === "bypassPermissions",
     exit: (code) => exit(code),
     ...hostOptions(options.profile, options),
+    ...launchedModel(context, options, { argv }, { surface: "native" }),
   }
   const session = new MockSession(args.sessionId, cwd, args.mcpServers, host, wire)
   const exit = (code: number): void => {

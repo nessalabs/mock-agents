@@ -59,13 +59,13 @@ function launchFor(agent: "claude" | "codex", dir: string, base: string, helper:
 }
 
 function opening(result: TurnOpening): Json {
-  if ("failure" in result) return { error: { code: result.failure.rpc.code, message: result.failure.message, data: result.failure.rpc.data } }
+  if ("failure" in result) return { error: { code: result.failure.rpc?.code ?? null, message: result.failure.message, data: result.failure.rpc?.data ?? null } }
   if ("ended" in result) return { stopReason: "end_turn", usage: null }
   return { stopReason: "end_turn", usage: result.usage ?? null }
 }
 
 function said(result: TurnOpening): string[] {
-  if ("failure" in result) return [result.failure.said]
+  if ("failure" in result) return result.failure.said === undefined ? [] : [result.failure.said]
   if ("ended" in result) return [result.ended.text]
   return []
 }

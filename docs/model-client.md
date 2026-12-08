@@ -70,6 +70,24 @@ caps near 32 s, so a full Claude ladder takes about three minutes.
   purpose (`turn`, `background`, `models`, `step`, `fallback`) and a short
   fingerprint of the key, never the key.
 
+- **Where the client is wired.** `launchedModel` in `src/engine/agent.ts` is
+  the one place that decides whether a session has a model endpoint: a
+  credentialed launch gives the session a `ModelClient` and no login is asked
+  for (Codex `account/read` then answers `requiresOpenaiAuth: false`, as the
+  real Codex does with a provider auth command); without one the session falls
+  back to the login file, so a signed-out mock with no credential refuses the
+  turn before anything reaches the provider. The ACP mocks read the Claude
+  helper from `session/new` `_meta.claudeCode.options.settings`, the native
+  `mock-claude` from `--settings`, and both Codex mocks from `config.toml`.
+- **ACP mock or native CLI.** Codex's after-the-first-turn background call is
+  codex-acp's title turn: an ephemeral thread whose `turn/start` names
+  `gpt-5.6-luna`. Under the real adapter the native `mock-codex` therefore makes
+  no background call of its own; each thread uses the model its `turn/start`
+  names and has its own helper cache, and `/models` is listed once per process.
+  The ACP `mock-codex` stands in for adapter and CLI together, so it makes the
+  background call itself. Claude's background call is the CLI's own, so both
+  Claude mocks make it.
+
 ## Verification
 
 1. **State exploration** (`test/model-state.test.ts`). Two calls share one
@@ -97,6 +115,17 @@ caps near 32 s, so a full Claude ladder takes about three minutes.
    differ. Background calls are compared only as "there was one": the real CLIs
    start them after the turn's answer and skip them when the next prompt comes
    first.
-3. A recording folder named after a Codex version other than the pinned one
+3. **Through the engine** (`test/model-turn.test.ts`), on all four routes
+   (ACP `mock-claude`, `mock-codex`, and the native mocks under the real
+   claude-agent-acp and codex-acp): a credentialed launch opens the turn with
+   a model call carrying the helper's key; a 401 runs the helper again and the
+   retry carries the new key; a refused key fails the turn as the real CLI
+   does; no credential and no login means nothing reaches the provider; a
+   model step calls the provider with the launch's credential and
+   `calls.jsonl` names each call without the key. The native route must send
+   the same requests and end the same way as the ACP route. These tests are
+   what `agent.modelClient` and `agent.apiKeyTurn` in
+   `capabilities/model.json` stand on.
+4. A recording folder named after a Codex version other than the pinned one
    fails the suite: re-record with `node scripts/record-native/credentials.mjs
    codex` when the pin moves.
