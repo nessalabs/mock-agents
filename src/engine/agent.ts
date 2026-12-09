@@ -173,10 +173,7 @@ export class AgentContext {
     if (!this.profile.account) return undefined
     const login = this.login()
     if (login.kind === "expired") return { kind: "sign-in-expired", message: "sign-in expired" }
-    if (login.kind !== "signed-in") {
-      if (this.profile.agent === "kiro") return undefined
-      return { kind: "auth-required", message: "Authentication required" }
-    }
+    if (login.kind !== "signed-in") return { kind: "auth-required", message: "Authentication required" }
     if (login.login.limited) return { kind: "usage-limit", message: "usage limit" }
     return undefined
   }
@@ -265,6 +262,10 @@ class AcpWire implements TurnWire {
       ...(rawInput !== undefined ? { rawInput } : {}),
       ...(meta ? { _meta: meta } : {}),
     })
+    this.update({ sessionUpdate: "tool_call_update", toolCallId: id, status: "in_progress" })
+  }
+
+  toolProgress(_turn: number, id: string): void {
     this.update({ sessionUpdate: "tool_call_update", toolCallId: id, status: "in_progress" })
   }
 

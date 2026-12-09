@@ -25,7 +25,7 @@ const defaultIo: Io = {
 
 function usage(profile: Profile): string {
   const login =
-    profile.agent === "codex"
+    profile.agent === "codex" || profile.agent === "kiro"
       ? "login [status] | logout"
       : profile.agent === "antigravity"
         ? "acp --login"

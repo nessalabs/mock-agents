@@ -115,12 +115,23 @@ test("mock-opencode asks permission first before MCP resource read with kind=rea
   assert.deepEqual(await allowed.prompt(allowSession, "read"), { stopReason: "end_turn" })
   assert.equal(askedFrames.length, 1)
   const toolCall = askedFrames[0]?.["toolCall"] as JsonObject
+  const askedId = String(toolCall["toolCallId"])
   assert.equal(toolCall["kind"], "read")
   assert.deepEqual(toolCall["rawInput"], { server: "docs", uri: "docs://guide.md" })
-  assert.ok(
-    allowed.updates.some((u) => JSON.stringify(u).includes("docs://guide.md") && JSON.stringify(u).includes("echo")),
-    "allowed MCP resource read executes the MCP call",
+  const toolCalls = allowed.updates
+    .map((u) => u["update"] as JsonObject)
+    .filter((u) => u["sessionUpdate"] === "tool_call")
+  assert.equal(toolCalls.length, 1, "only one tool_call is emitted for the permitted resource read")
+  assert.equal(toolCalls[0]?.["toolCallId"], askedId)
+  const toolUpdates = allowed.updates
+    .map((u) => u["update"] as JsonObject)
+    .filter((u) => u["sessionUpdate"] === "tool_call_update" && u["toolCallId"] === askedId)
+  assert.deepEqual(
+    toolUpdates.map((u) => u["status"]),
+    ["in_progress", "completed"],
+    "permission approval transitions the same toolCallId to in_progress then completed with MCP output",
   )
+  assert.match(JSON.stringify(toolUpdates.at(-1)?.["content"]), /echo/)
   await allowed.stop()
 
   const denied = new Client("opencode", ["--scenario", scenario, "--assume-signed-in"], {})
@@ -155,7 +166,23 @@ test("mock-opencode asks permission first before MCP resource read with kind=rea
   await autoAllow.stop()
 })
 
-test("mock-kiro manages session modes, auth status, and _meta.kiro tool metadata", async () => {
+test("mock-kiro manages session modes, auth status, signed-out refusal, --help usage, and _meta.kiro tool metadata", async () => {
+  const help = command("kiro", ["--help"], {})
+  assert.equal(help.code, 0)
+  assert.match(help.stdout, /mock-kiro login \[status\] \| logout/)
+
+  const signedOutHome = folder("kiro-signed-out")
+  const signedOut = new Client("kiro", [], { KIRO_HOME: signedOutHome })
+  await signedOut.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
+  const signedOutSession = String(
+    ((await signedOut.call("session/new", { cwd: folder("cwd"), mcpServers: [] })) as JsonObject)["sessionId"],
+  )
+  await assert.rejects(
+    signedOut.prompt(signedOutSession, "hi"),
+    (error: RpcError) => error.code === -32000 && /Authentication required/.test(error.message),
+  )
+  await signedOut.stop()
+
   const kiroHome = folder("kiro-home")
   assert.equal(command("kiro", ["login", "status"], { KIRO_HOME: kiroHome }).code, 1)
   assert.equal(command("kiro", ["login", "--account", "dev@kiro.dev"], { KIRO_HOME: kiroHome }).code, 0)
