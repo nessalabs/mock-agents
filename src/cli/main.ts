@@ -2,6 +2,7 @@ import { parseArgs } from "node:util"
 import { accountFile, readLogin, removeLogin, writeLogin } from "../accounts/store.js"
 import { serve } from "../engine/agent.js"
 import { CONTROL_ENV } from "../eval/control.js"
+import { serveAcp } from "../native/acp.js"
 import { serveClaudeStreamJson } from "../native/claude-stream-json.js"
 import { serveCodexAppServer } from "../native/codex-app-server.js"
 import { DEFAULT_SCENARIO, loadScenario } from "../fixtures/scenario.js"
@@ -74,7 +75,7 @@ function loginCommand(profile: Profile, args: string[], io: Io): number {
       JSON.stringify(
         {
           loggedIn,
-          authMethod: login ? (login.method === "api-key" ? "api_key" : "claude.ai") : "none",
+          authMethod: login ? (login.method === "api-key" ? "api_key" : profile.agent === "kiro" ? "kiro" : "claude.ai") : "none",
           apiProvider: "firstParty",
           ...(login ? { email: login.account } : {}),
           ...(login && login.method === "api-key" ? { apiKeySource: API_KEY_SOURCE } : {}),
@@ -151,8 +152,10 @@ export function main(agent: string, argv: string[], io: Io = defaultIo): number 
     return 0
   }
   if (command === "auth" && profile.agent !== "codex") return loginCommand(profile, rest, io)
-  if (command === "login" && profile.agent === "codex") return loginCommand(profile, rest[0] === "status" ? rest : ["login", ...rest], io)
-  if (command === "logout" && profile.agent === "codex") return loginCommand(profile, ["logout", ...rest], io)
+  if (command === "login" && (profile.agent === "codex" || profile.agent === "kiro"))
+    return loginCommand(profile, rest[0] === "status" ? rest : ["login", ...rest], io)
+  if (command === "logout" && (profile.agent === "codex" || profile.agent === "kiro"))
+    return loginCommand(profile, ["logout", ...rest], io)
   if (profile.agent === "antigravity" && command === "acp" && rest.includes("--login")) {
     return loginCommand(profile, ["login", ...rest.filter((arg) => arg !== "--login")], io)
   }
@@ -185,6 +188,7 @@ export function main(agent: string, argv: string[], io: Io = defaultIo): number 
       options: {
         scenario: { type: "string" },
         control: { type: "string" },
+        "agent-engine": { type: "string" },
         "assume-signed-in": { type: "boolean", default: false },
         "holds-asks": { type: "boolean", default: false },
         "accept-before-pause": { type: "boolean", default: false },
@@ -196,7 +200,8 @@ export function main(agent: string, argv: string[], io: Io = defaultIo): number 
       io.err("--deadline-ms takes a whole number of milliseconds")
       return 2
     }
-    const agent = serve({
+    const start = profile.agent === "opencode" || profile.agent === "kiro" ? serveAcp : serve
+    const agent = start({
       profile,
       assumeSignedIn: values["assume-signed-in"] ?? false,
       scenario: values.scenario ? loadScenario(values.scenario) : DEFAULT_SCENARIO,

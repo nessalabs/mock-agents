@@ -4,8 +4,9 @@ import { fileURLToPath } from "node:url"
 import type { AccountLocation, LoginState } from "../accounts/store.js"
 import type { Json, JsonObject } from "../engine/jsonrpc.js"
 import type { QueuePolicy, SteeringPolicy } from "../engine/session.js"
-import type { FailureKind } from "../engine/turns.js"
+import type { FailureKind, PermissionStep, ToolStep } from "../engine/turns.js"
 import type { Handshake } from "../engine/mcp.js"
+import type { McpCall } from "../fixtures/scenario.js"
 
 export interface ErrorFrame {
   readonly code: number
@@ -43,6 +44,9 @@ export interface Profile {
   readonly failureText?: (kind: FailureKind) => string | undefined
   readonly mcpHandshake?: Handshake
   readonly mcpCallMeta?: (id: string) => JsonObject
+  readonly toolMeta?: (tool: { readonly title: string; readonly kind?: string; readonly call?: McpCall }) => JsonObject | undefined
+  readonly permissionRawInput?: (permission: PermissionStep) => JsonObject | undefined
+  readonly requiresPermissionForTool?: (tool: ToolStep, env: NodeJS.ProcessEnv) => PermissionStep | undefined
   readonly accountVariable?: string
   readonly modeIsModel?: boolean
   readonly modelPick?: (params: JsonObject, env: NodeJS.ProcessEnv) => ModelPick

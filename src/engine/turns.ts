@@ -141,6 +141,7 @@ export interface TurnHost {
   readonly deadlines?: Deadlines
   readonly handshake?: Handshake
   callMeta?(id: string): JsonObject | undefined
+  requiresPermissionForTool?(tool: ToolStep): PermissionStep | undefined
   configuration?(session: MockSession): JsonObject
   adversarial?(): AdversarialFaults
 }
@@ -674,10 +675,17 @@ export class MockSession {
   }
 
   private async tool(turn: number, current: ToolStep, signal: AbortSignal, saved: Saved): Promise<void> {
-    const id = `call_${randomUUID()}`
     const args = this.callArguments(current, saved)
     const call = current.call ? { ...current.call, arguments: args } : undefined
-    this.wire.toolStarted(turn, id, call ? { ...current, call } : current)
+    const resolved = call ? { ...current, call } : current
+    const review = this.host.requiresPermissionForTool?.(resolved)
+    if (review) {
+      const answer = await this.askPermission(turn, review, signal)
+      if (answer === "cancelled") throw new TurnCancelled()
+      if (answer !== "allow") return
+    }
+    const id = `call_${randomUUID()}`
+    this.wire.toolStarted(turn, id, resolved)
     let status = current.status ?? "completed"
     let output = current.output
     let result: JsonObject | undefined
@@ -785,14 +793,14 @@ export class MockSession {
     return answer.value
   }
 
-  private async permission(turn: number, current: PermissionStep, signal: AbortSignal): Promise<readonly Step[]> {
+  private async askPermission(turn: number, current: PermissionStep, signal: AbortSignal): Promise<Answer> {
     const faults = this.adversarial()
     const reused = reusedReview(faults, this.lastReview)
     const id = reused?.toolCallId ?? `call_${randomUUID()}`
     if (faults.skipAsk === true || this.host.fullAccess(this)) {
       this.wire.permitted(turn, id, current)
       await this.finished(turn, this.wire.answered(turn, id, current, "allow"), signal)
-      return current.allow ?? []
+      return "allow"
     }
     const ms = (this.host.deadlines ?? DEADLINES).permission
     const answer = await this.wait(
@@ -809,6 +817,11 @@ export class MockSession {
     )
     if (signal.aborted || !mayEmit(this.state, turn)) throw new TurnCancelled()
     await this.finished(turn, this.wire.answered(turn, id, current, answer), signal)
+    return answer
+  }
+
+  private async permission(turn: number, current: PermissionStep, signal: AbortSignal): Promise<readonly Step[]> {
+    const answer = await this.askPermission(turn, current, signal)
     if (answer === "allow") return current.allow ?? []
     if (answer === "deny") return current.deny ?? []
     if (!current.cancelled) throw new TurnCancelled()

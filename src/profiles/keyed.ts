@@ -1,5 +1,23 @@
 import type { JsonObject } from "../engine/jsonrpc.js"
-import { type Profile, mcpHandshake } from "./profile.js"
+import {
+  kiroAuthStatus,
+  kiroPermissionInput,
+  kiroToolMeta,
+  opencodePermissionInput,
+  opencodeResourcePermission,
+} from "../native/acp.js"
+import {
+  type Profile,
+  RECORDED_SESSION,
+  clone,
+  mcpHandshake,
+  recording,
+  replaceSessionId,
+  resultOf,
+} from "./profile.js"
+
+const opencodeFrames = recording("opencode-1.18.31.handshake.json")
+const kiroFrames = recording("kiro-cli-3.8.0.handshake.json")
 
 function keyedInitialize(name: string, version: string): JsonObject {
   return {
@@ -14,23 +32,6 @@ function keyedInitialize(name: string, version: string): JsonObject {
   }
 }
 
-function modeSession(sessionId: string, modes: Array<{ id: string; name: string }>, current: string): JsonObject {
-  return {
-    sessionId,
-    modes: { currentModeId: current, availableModes: modes },
-    configOptions: [
-      {
-        id: "mode",
-        name: "Mode",
-        category: "mode",
-        type: "select",
-        currentValue: current,
-        options: modes.map(({ id, name }) => ({ value: id, name })),
-      },
-    ],
-  }
-}
-
 const NO_LIMIT = { code: -32603, message: "Usage limit exceeded" }
 
 export const opencode: Profile = {
@@ -38,19 +39,22 @@ export const opencode: Profile = {
   command: "mock-opencode",
   adapter: { name: "OpenCode", version: "1.18.31" },
   mcpHandshake: mcpHandshake("opencode"),
-  recorded: { initialize: false, sessionNew: false },
+  recorded: { initialize: true, sessionNew: true },
   account: null,
   promptQueue: "refuse",
   sessionNewNeedsLogin: false,
   fullAccessMode: null,
-  initialize: () => keyedInitialize("OpenCode", "1.18.31"),
+  refusesUnknownMode: true,
+  initialize: () => clone(resultOf(opencodeFrames, 1)),
   authStatus: () => null,
   sessionNew: (sessionId) =>
-    modeSession(sessionId, [
-      { id: "build", name: "Build" },
-      { id: "plan", name: "Plan" },
-    ], "build"),
-  sessionNotifications: () => [],
+    replaceSessionId(resultOf(opencodeFrames, 2), RECORDED_SESSION, sessionId) as JsonObject,
+  sessionNotifications: (sessionId) =>
+    opencodeFrames
+      .filter((frame) => frame["method"] === "session/update")
+      .map((frame) => replaceSessionId(frame["params"] ?? {}, RECORDED_SESSION, sessionId) as JsonObject),
+  permissionRawInput: opencodePermissionInput,
+  requiresPermissionForTool: opencodeResourcePermission,
   signInExpired: { code: -32000, message: "Authentication required" },
   usageLimit: NO_LIMIT,
 }
@@ -61,20 +65,20 @@ export const kiro: Profile = {
   adapter: { name: "Kiro CLI Agent", version: "3.8.0" },
   mcpHandshake: mcpHandshake("kiro"),
   modeIsModel: true,
-  recorded: { initialize: false, sessionNew: false },
-  account: null,
+  recorded: { initialize: true, sessionNew: true },
+  account: { variable: "KIRO_HOME", fallback: ".kiro", file: "auth.json" },
+  accountVariable: "KIRO_HOME",
   promptQueue: "refuse",
   sessionNewNeedsLogin: false,
   fullAccessMode: null,
-  initialize: () => keyedInitialize("Kiro CLI Agent", "3.8.0"),
-  authStatus: () => null,
+  refusesUnknownMode: true,
+  initialize: () => clone(resultOf(kiroFrames, 1)),
+  authStatus: kiroAuthStatus,
   sessionNew: (sessionId) =>
-    modeSession(sessionId, [
-      { id: "kiro_default", name: "kiro_default" },
-      { id: "kiro_planner", name: "kiro_planner" },
-      { id: "kiro_guide", name: "kiro_guide" },
-    ], "kiro_default"),
+    replaceSessionId(resultOf(kiroFrames, 2), RECORDED_SESSION, sessionId) as JsonObject,
   sessionNotifications: () => [],
+  toolMeta: kiroToolMeta,
+  permissionRawInput: kiroPermissionInput,
   signInExpired: { code: -32000, message: "Authentication required" },
   usageLimit: NO_LIMIT,
 }

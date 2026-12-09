@@ -38,6 +38,7 @@ export type Step =
       readonly status?: "completed" | "failed"
       readonly output?: string
       readonly locations?: readonly string[]
+      readonly rawInput?: JsonObject
       readonly requireApproval?: boolean
       readonly call?: McpCall
       readonly save?: string
@@ -48,6 +49,7 @@ export type Step =
       readonly do: "permission"
       readonly title: string
       readonly kind?: ToolKind
+      readonly rawInput?: JsonObject
       readonly allow?: readonly Step[]
       readonly deny?: readonly Step[]
       readonly cancelled?: readonly Step[]
@@ -110,8 +112,8 @@ const STEP_FIELDS: Record<Step["do"], { required: string[]; optional: string[] }
   text: { required: ["chunks"], optional: ["delayMs", "continues"] },
   thought: { required: ["chunks"], optional: [] },
   plan: { required: ["entries"], optional: [] },
-  tool: { required: ["title"], optional: ["kind", "status", "output", "locations", "call", "save", "times", "keepErrors"] },
-  permission: { required: ["title"], optional: ["kind", "allow", "deny", "cancelled"] },
+  tool: { required: ["title"], optional: ["kind", "status", "output", "locations", "rawInput", "requireApproval", "call", "save", "times", "keepErrors"] },
+  permission: { required: ["title"], optional: ["kind", "rawInput", "allow", "deny", "cancelled"] },
   edit: { required: ["path", "newText"], optional: ["oldText"] },
   run: { required: ["script"], optional: ["save", "title", "background", "outlives"] },
   write: { required: ["path", "text"], optional: [] },
@@ -182,6 +184,8 @@ const FIELD_TYPES: Record<string, Check> = {
   status: oneOf("completed", "failed"),
   output: isString,
   locations: isStrings,
+  rawInput: isObject,
+  requireApproval: isBoolean,
   call: (value) =>
     isObject(value) &&
     isString((value as Record<string, unknown>)["server"]) &&

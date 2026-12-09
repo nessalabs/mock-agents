@@ -1,0 +1,108 @@
+[
+ {
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+   "protocolVersion": 1,
+   "agentInfo": {
+    "name": "OpenCode",
+    "version": "1.18.31"
+   },
+   "agentCapabilities": {
+    "loadSession": true,
+    "promptCapabilities": {
+     "embeddedContext": true,
+     "image": true
+    },
+    "sessionCapabilities": {
+     "close": {},
+     "fork": {},
+     "list": {},
+     "resume": {}
+    }
+   },
+   "authMethods": [
+    {
+     "id": "opencode-login",
+     "name": "Login with opencode",
+     "description": "Run `opencode auth login` in the terminal"
+    }
+   ]
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "modes": {
+    "currentModeId": "build",
+    "availableModes": [
+     {
+      "id": "build",
+      "name": "Build"
+     },
+     {
+      "id": "plan",
+      "name": "Plan"
+     }
+    ]
+   },
+   "configOptions": [
+    {
+     "id": "model",
+     "name": "Model",
+     "category": "model",
+     "type": "select",
+     "currentValue": "opencode/big-pickle",
+     "options": [
+      {
+       "value": "opencode/big-pickle",
+       "name": "opencode/big-pickle"
+      },
+      {
+       "value": "opencode/minimax-m3",
+       "name": "opencode/minimax-m3"
+      },
+      {
+       "value": "opencode/nemotron-3-ultra-free",
+       "name": "opencode/nemotron-3-ultra-free"
+      },
+      {
+       "value": "opencode/mimo-v2.5-free",
+       "name": "opencode/mimo-v2.5-free"
+      }
+     ]
+    },
+    {
+     "id": "mode",
+     "name": "Session Mode",
+     "category": "mode",
+     "type": "select",
+     "currentValue": "build",
+     "options": [
+      {
+       "value": "build",
+       "name": "Build"
+      },
+      {
+       "value": "plan",
+       "name": "Plan"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "available_commands_update",
+    "availableCommands": []
+   }
+  }
+ }
+]
