@@ -51,11 +51,13 @@ function adversary(control: string): () => AdversarialFaults {
 export function hostOptions(profile: Profile, options: AgentOptions): Partial<TurnHost> {
   const handshake = profile.mcpHandshake
   const callMeta = profile.mcpCallMeta
+  const toolPermission = profile.requiresPermissionForTool
   return {
     env: options.env,
     ...(profile.accountVariable ? { accountVariable: profile.accountVariable } : {}),
     ...(handshake ? { handshake } : {}),
     ...(callMeta ? { callMeta } : {}),
+    ...(toolPermission ? { requiresPermissionForTool: (tool) => toolPermission(tool, options.env) } : {}),
     ...(options.holdsAsks ? { holdsAsks: true } : {}),
     ...(options.control !== undefined ? { adversarial: adversary(options.control) } : {}),
     ...(options.acceptBeforePause ? { acceptBeforePause: true } : {}),
@@ -142,6 +144,12 @@ export class AgentContext {
       return {
         kind: "signed-in",
         login: { account: "mock@example.com", method: this.options.accountMethod ?? "subscription", expiresAt: null, limited: false },
+      }
+    }
+    if (this.profile.agent === "kiro" && this.options.env["KIRO_API_KEY"]) {
+      return {
+        kind: "signed-in",
+        login: { account: "kiro-api-key", method: "api-key", expiresAt: null, limited: false },
       }
     }
     const location = this.profile.account
@@ -237,15 +245,27 @@ class AcpWire implements TurnWire {
   }
 
   toolStarted(_turn: number, id: string, tool: ToolStep): void {
+    const kind = this.profile.mcpToolKind ?? tool.kind ?? "other"
+    const meta = this.profile.toolMeta?.({
+      title: tool.title,
+      kind,
+      ...(tool.call ? { call: tool.call } : {}),
+    })
+    const rawInput = tool.rawInput ?? (tool.call ? (tool.call.arguments ?? {}) : undefined)
     this.update({
       sessionUpdate: "tool_call",
       toolCallId: id,
       title: tool.title,
-      kind: this.profile.mcpToolKind ?? tool.kind ?? "other",
+      kind,
       status: "pending",
       ...(tool.locations ? { locations: tool.locations.map((path) => ({ path })) } : {}),
-      ...(tool.call ? { rawInput: tool.call.arguments ?? {} } : {}),
+      ...(rawInput !== undefined ? { rawInput } : {}),
+      ...(meta ? { _meta: meta } : {}),
     })
+    this.update({ sessionUpdate: "tool_call_update", toolCallId: id, status: "in_progress" })
+  }
+
+  toolProgress(_turn: number, id: string): void {
     this.update({ sessionUpdate: "tool_call_update", toolCallId: id, status: "in_progress" })
   }
 
@@ -259,7 +279,16 @@ class AcpWire implements TurnWire {
   }
 
   commandStarted(_turn: number, id: string, script: string, title: string): void {
-    this.update({ sessionUpdate: "tool_call", toolCallId: id, title, kind: "execute", status: "in_progress", rawInput: { command: script } })
+    const meta = this.profile.toolMeta?.({ title, kind: "execute" })
+    this.update({
+      sessionUpdate: "tool_call",
+      toolCallId: id,
+      title,
+      kind: "execute",
+      status: "in_progress",
+      rawInput: { command: script },
+      ...(meta ? { _meta: meta } : {}),
+    })
   }
 
   commandDone(_turn: number, id: string, _script: string, result: CommandResult): void {
@@ -272,14 +301,17 @@ class AcpWire implements TurnWire {
   }
 
   edited(_turn: number, id: string, path: string, oldText: string | null, newText: string): void {
+    const title = `Edit ${path}`
+    const meta = this.profile.toolMeta?.({ title, kind: "edit" })
     this.update({
       sessionUpdate: "tool_call",
       toolCallId: id,
-      title: `Edit ${path}`,
+      title,
       kind: "edit",
       status: "completed",
       locations: [{ path }],
       content: [{ type: "diff", path, oldText, newText }],
+      ...(meta ? { _meta: meta } : {}),
     })
   }
 
@@ -293,11 +325,16 @@ class AcpWire implements TurnWire {
             return [{ type: "diff", path, oldText: current, newText: step.newText }]
           })
         : []
+    const kind = permission.kind ?? "other"
+    const meta = this.profile.toolMeta?.({ title: permission.title, kind })
+    const rawInput = permission.rawInput ?? this.profile.permissionRawInput?.(permission)
     return {
       toolCallId: id,
       title: permission.title,
-      kind: permission.kind ?? "other",
+      kind,
       status: "pending",
+      ...(rawInput !== undefined ? { rawInput } : {}),
+      ...(meta ? { _meta: meta } : {}),
       ...(diffs.length > 0 ? { content: diffs, locations: diffs.map((diff) => ({ path: diff.path })) } : {}),
     }
   }

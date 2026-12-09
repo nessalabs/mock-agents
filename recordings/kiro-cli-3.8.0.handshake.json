@@ -1,0 +1,51 @@
+[
+ {
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+   "protocolVersion": 1,
+   "agentInfo": {
+    "name": "Kiro CLI Agent",
+    "version": "3.8.0"
+   },
+   "agentCapabilities": {
+    "loadSession": true,
+    "promptCapabilities": {
+     "embeddedContext": true,
+     "image": true
+    },
+    "sessionCapabilities": {
+     "resume": {}
+    }
+   },
+   "authMethods": []
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "modes": {
+    "currentModeId": "kiro_default",
+    "availableModes": [
+     {
+      "id": "kiro_default",
+      "name": "kiro_default",
+      "description": "Default Kiro agent"
+     },
+     {
+      "id": "kiro_planner",
+      "name": "kiro_planner",
+      "description": "Kiro planning agent"
+     },
+     {
+      "id": "kiro_guide",
+      "name": "kiro_guide",
+      "description": "Kiro guide agent"
+     }
+    ]
+   }
+  }
+ }
+]

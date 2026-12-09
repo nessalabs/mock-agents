@@ -2,6 +2,8 @@
   "capabilities": [
     "agent.mock",
     "agent.mock.native",
+    "agent.mock.opencode",
+    "agent.mock.kiro",
     "provider.fake"
   ]
 }
