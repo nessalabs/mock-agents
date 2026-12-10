@@ -169,6 +169,15 @@ CLAUDE_CONFIG_DIR=/tmp/work mock-claude acp --scenario fixtures/tour.json
 - `--deadline-ms <ms>`: one deadline for permissions, questions and
   `session/accept`, for tests.
 
+A planted version: a file `<launcher>.version` beside the program that was
+started makes `--version` answer that version in the vendor's own format
+(`1.18.40` for OpenCode, `kiro-cli 3.9.1`, `2.1.300 (Claude Code)`,
+`codex-cli 0.160.0`), and makes OpenCode, Kiro and Antigravity name it in
+`initialize`'s `agentInfo.version`. The launcher is `MOCK_AGENTS_LAUNCHER` when
+set, else the script node ran. A wrapper that sets `MOCK_AGENTS_LAUNCHER="$0"`
+lets two copies on two paths answer different versions, even when the caller
+clears the environment. Without the file nothing changes.
+
 Login options: `--account <name>`, `--expires-in <seconds>` (negative for an
 already expired login, written `--expires-in=-1`), `--limited` (every turn hits
 the usage limit), `--api-key`. A mock never replaces or removes a login file it

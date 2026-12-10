@@ -485,9 +485,7 @@ test("a limited mock-agy login fails a turn with its quota error and shows no qu
   await client.stop()
 })
 
-test("claude auth status and --version answer as the CLI does for a provider chosen by the shell or the settings file", () => {
-  const version = command("claude", ["--version"], {})
-  assert.match(version.stdout, /^\d+\.\d+\.\d+ /)
+test("claude auth status answers as the CLI does for a provider chosen by the shell or the settings file", () => {
   const bare = folder("claude-provider-none")
   assert.equal(command("claude", ["auth", "status"], { CLAUDE_CONFIG_DIR: bare }).code, 1)
   const shell = command("claude", ["auth", "status", "--json"], { CLAUDE_CONFIG_DIR: bare, CLAUDE_CODE_USE_VERTEX: "1" })

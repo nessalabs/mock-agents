@@ -9,9 +9,10 @@ import { serveCodexAppServer } from "../native/codex-app-server.js"
 import { DEFAULT_SCENARIO, loadScenario } from "../fixtures/scenario.js"
 import { profileFor } from "../profiles/index.js"
 import { usageReport } from "../profiles/antigravity.js"
-import { API_KEY_SOURCE, CLAUDE_CODE_VERSION, PLAN } from "../profiles/claude-native.js"
+import { API_KEY_SOURCE, PLAN } from "../profiles/claude-native.js"
 import { claudeProvider } from "../model/claude-provider.js"
 import type { Profile } from "../profiles/profile.js"
+import { reportedVersion, reporting, versionLine } from "./reported-version.js"
 
 interface Io {
   readonly out: (line: string) => void
@@ -147,15 +148,16 @@ function nativeOptions(env: NodeJS.ProcessEnv): { scenario?: ReturnType<typeof l
   }
 }
 
-export function main(agent: string, argv: string[], io: Io = defaultIo): number | "serving" {
-  const profile = profileFor(agent)
+export function main(agent: string, argv: string[], io: Io = defaultIo, entry: string | undefined = process.argv[1]): number | "serving" {
+  const reported = reportedVersion(io.env, entry)
+  const profile = reporting(profileFor(agent), reported)
   const [command, ...rest] = argv
   if (command === "--version" || command === "-v") {
-    if (profile.agent === "claude") {
-      io.out(`${CLAUDE_CODE_VERSION} (Claude Code mock)`)
-      return 0
-    }
-    io.out(`${profile.command} ${profile.adapter.version} (mock of ${profile.adapter.name})`)
+    io.out(
+      reported === undefined
+        ? `${profile.command} ${profile.adapter.version} (mock of ${profile.adapter.name})`
+        : versionLine(profile, reported),
+    )
     return 0
   }
   if (command === "--help" || command === "-h") {
