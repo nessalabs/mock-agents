@@ -46,6 +46,7 @@ export {
   type ClockWarpLine,
   type FaultsFile,
   type FrameLine,
+  type LaunchLine,
   type ModelCallLine,
 } from "./eval/control.js"
 export type { AdversarialFaults, AdversarialBehaviour, ReviewIds, CredentialKind, ModelClient, ModelRequest } from "./model/index.js"

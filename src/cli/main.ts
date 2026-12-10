@@ -2,6 +2,7 @@ import { parseArgs } from "node:util"
 import { accountFile, readLogin, removeLogin, writeLogin } from "../accounts/store.js"
 import { serve } from "../engine/agent.js"
 import { CONTROL_ENV } from "../eval/control.js"
+import { recordLaunch } from "../eval/launches.js"
 import { serveAcp } from "../native/acp.js"
 import { serveClaudeStreamJson } from "../native/claude-stream-json.js"
 import { serveCodexAppServer } from "../native/codex-app-server.js"
@@ -9,6 +10,7 @@ import { DEFAULT_SCENARIO, loadScenario } from "../fixtures/scenario.js"
 import { profileFor } from "../profiles/index.js"
 import { usageReport } from "../profiles/antigravity.js"
 import { API_KEY_SOURCE, PLAN } from "../profiles/claude-native.js"
+import { claudeProvider } from "../model/claude-provider.js"
 import type { Profile } from "../profiles/profile.js"
 import { reportedVersion, reporting, versionLine } from "./reported-version.js"
 
@@ -69,6 +71,11 @@ function loginCommand(profile: Profile, args: string[], io: Io): number {
       }
       io.err("Not logged in")
       return 1
+    }
+    const provider = profile.agent === "claude" ? claudeProvider(io.env) : null
+    if (provider !== null) {
+      io.out(JSON.stringify({ loggedIn: true, authMethod: "third_party", apiProvider: provider }, null, 2))
+      return 0
     }
     const loggedIn = state.kind === "signed-in"
     const login = state.kind === "signed-in" || state.kind === "expired" ? state.login : null
@@ -206,6 +213,7 @@ export function main(agent: string, argv: string[], io: Io = defaultIo, entry: s
       io.err("--deadline-ms takes a whole number of milliseconds")
       return 2
     }
+    recordLaunch(values.control, argv, io.env, profile.agent === "claude" ? claudeProvider(io.env) : null)
     const start = profile.agent === "opencode" || profile.agent === "kiro" ? serveAcp : serve
     const agent = start({
       profile,

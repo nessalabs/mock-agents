@@ -13,6 +13,7 @@ export const ControlFile = {
   Faults: "faults.json",
   Calls: "calls.jsonl",
   Frames: "frames.jsonl",
+  Launches: "launches.jsonl",
 } as const
 
 export type ControlFile = (typeof ControlFile)[keyof typeof ControlFile]
@@ -44,4 +45,11 @@ export interface FrameLine {
   readonly seq: number
   readonly direction: "sent" | "received"
   readonly frame: Json
+}
+
+export interface LaunchLine {
+  readonly process: number
+  readonly arguments: readonly string[]
+  readonly environment: readonly string[]
+  readonly provider: string | null
 }

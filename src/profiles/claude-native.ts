@@ -1,6 +1,7 @@
 import type { LoginState } from "../accounts/store.js"
 import type { FailureKind } from "../engine/turns.js"
 import type { JsonObject } from "../engine/jsonrpc.js"
+import type { ClaudeProvider } from "../model/claude-provider.js"
 import { CLAUDE_MODEL } from "../model/launch.js"
 import type { ErrorFrame } from "./profile.js"
 
@@ -53,14 +54,14 @@ function account(login: LoginState): JsonObject {
   return { email: login.login.account, subscriptionType: PLAN, apiProvider: "firstParty" }
 }
 
-export function initializeResponse(login: LoginState, permissionMode: string): JsonObject {
+export function initializeResponse(login: LoginState, permissionMode: string, provider?: ClaudeProvider): JsonObject {
   return {
     commands: COMMANDS,
     agents: AGENTS,
     output_style: "default",
     available_output_styles: ["default"],
     models: MODELS,
-    account: account(login),
+    account: provider === undefined ? account(login) : { apiProvider: provider },
     pid: process.pid,
     current_permission_mode: permissionMode,
     hooks_applied: true,

@@ -557,3 +557,40 @@ test("mock-codex offers the same modes as codex-acp 1.12.0, which has no platfor
   assert.deepEqual(((real as JsonObject)["modes"] as JsonObject)["currentModeId"], "agent")
   assert.deepEqual((real as JsonObject)["refusals"], ["error -32602 Invalid params", "error -32602 Invalid params", "error -32602 Invalid params"])
 })
+
+test("mock-claude on a provider selected by --settings env starts signed in, reports the provider and records its launch", async () => {
+  const control = folder("bedrock-control")
+  const settings = JSON.stringify({ env: { CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "us-east-1" } })
+  const child = spawn(process.execPath, [cli("claude"), "--output-format", "stream-json", "--input-format", "stream-json", "--session-id=s1", "--setting-sources=", "--settings", settings], {
+    env: { PATH: process.env["PATH"] ?? "", CLAUDE_CONFIG_DIR: folder("bedrock-home"), MOCK_AGENTS_CONTROL: control },
+    cwd: folder("cwd"),
+    stdio: ["pipe", "pipe", "ignore"],
+  })
+  const frames: JsonObject[] = []
+  const { createInterface } = await import("node:readline")
+  if (!child.stdout || !child.stdin) throw new Error("no pipes")
+  createInterface({ input: child.stdout }).on("line", (line) => frames.push(JSON.parse(line) as JsonObject))
+  const send = (frame: Json): void => void child.stdin?.write(`${JSON.stringify(frame)}\n`)
+  const until = async (seen: () => boolean): Promise<void> => {
+    const deadline = Date.now() + 5000
+    while (!seen()) {
+      if (Date.now() > deadline) throw new Error(`timed out; saw ${JSON.stringify(frames.map((frame) => frame["type"]))}`)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+  }
+  try {
+    send({ type: "control_request", request_id: "init", request: { subtype: "initialize", hooks: {} } })
+    send({ type: "user", uuid: "first", session_id: "s1", parent_tool_use_id: null, message: { role: "user", content: [{ type: "text", text: "hi" }] } })
+    await until(() => frames.some((frame) => frame["type"] === "result"))
+    const init = frames.find((frame) => JSON.stringify(frame).includes('"request_id":"init"')) as JsonObject
+    assert.deepEqual(((init["response"] as JsonObject)["response"] as JsonObject)["account"], { apiProvider: "bedrock" })
+    const result = frames.find((frame) => frame["type"] === "result") as JsonObject
+    assert.equal(result["is_error"], false)
+    const launch = JSON.parse(readFileSync(join(control, "launches.jsonl"), "utf8").trim().split("\n")[0] ?? "{}") as JsonObject
+    assert.equal(launch["provider"], "bedrock")
+    assert.ok((launch["arguments"] as string[]).includes("--setting-sources="))
+    assert.ok((launch["environment"] as string[]).includes("CLAUDE_CONFIG_DIR"))
+  } finally {
+    child.kill()
+  }
+})
