@@ -11,6 +11,7 @@ import { profileFor } from "../profiles/index.js"
 import { usageReport } from "../profiles/antigravity.js"
 import { API_KEY_SOURCE, PLAN } from "../profiles/claude-native.js"
 import { claudeProvider } from "../model/claude-provider.js"
+import { codexProvider } from "../model/codex-provider.js"
 import type { Profile } from "../profiles/profile.js"
 import { reportedVersion, reporting, versionLine } from "./reported-version.js"
 
@@ -213,11 +214,13 @@ export function main(agent: string, argv: string[], io: Io = defaultIo, entry: s
       io.err("--deadline-ms takes a whole number of milliseconds")
       return 2
     }
-    recordLaunch(values.control, argv, io.env, profile.agent === "claude" ? claudeProvider(io.env) : null)
+    const provider = profile.agent === "claude" ? claudeProvider(io.env) : profile.agent === "codex" ? codexProvider(io.env) : null
+    recordLaunch(values.control, argv, io.env, provider)
     const start = profile.agent === "opencode" || profile.agent === "kiro" ? serveAcp : serve
     const agent = start({
       profile,
       assumeSignedIn: values["assume-signed-in"] ?? false,
+      ...(profile.agent === "codex" && provider !== null ? { provider } : {}),
       scenario: values.scenario ? loadScenario(values.scenario) : DEFAULT_SCENARIO,
       ...(values.control ? { control: values.control } : {}),
       ...(values["holds-asks"] ? { holdsAsks: true } : {}),

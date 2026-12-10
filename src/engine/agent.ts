@@ -5,7 +5,6 @@ import { join } from "node:path"
 import { accountFile, readLogin, removeLogin, type LoginState } from "../accounts/store.js"
 import { type Scenario, type Step, parseScenario, turnFor } from "../fixtures/scenario.js"
 import { ControlFile } from "../eval/control.js"
-import type { ClaudeProvider } from "../model/claude-provider.js"
 import { controlTap, faultsReader } from "../eval/tap.js"
 import { type AdversarialFaults, type ClientOptions, type LaunchSource, ModelClient, type ModelLaunch, type ModelListing, modelLaunch } from "../model/index.js"
 import { AUTH_REQUIRED, type ErrorFrame, type Profile } from "../profiles/profile.js"
@@ -36,7 +35,7 @@ export interface AgentOptions {
   readonly control?: string
   readonly assumeSignedIn?: boolean
   readonly accountMethod?: "subscription" | "api-key"
-  readonly provider?: ClaudeProvider
+  readonly provider?: string
   readonly env: NodeJS.ProcessEnv
   readonly exit: (code: number) => void
   readonly holdsAsks?: boolean

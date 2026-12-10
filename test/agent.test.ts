@@ -7,6 +7,7 @@ import type { JsonObject } from "../src/engine/jsonrpc.js"
 import { RpcError } from "../src/engine/jsonrpc.js"
 import { Client, Wire, command, fixture, folder, scenarioFile } from "./client.js"
 import { legacySseServer, streamableServer } from "./http-mcp.js"
+import { selectedProvider } from "../src/model/codex-provider.js"
 
 function signedIn(agent: "claude" | "codex", extra: string[] = []): NodeJS.ProcessEnv {
   const home = folder(`${agent}-home`)
@@ -496,4 +497,29 @@ test("claude auth status answers as the CLI does for a provider chosen by the sh
   const file = command("claude", ["auth", "status", "--json"], { CLAUDE_CONFIG_DIR: configured })
   assert.equal(file.code, 0)
   assert.deepEqual(JSON.parse(file.stdout), { loggedIn: true, authMethod: "third_party", apiProvider: "bedrock" })
+})
+
+test("mock-codex runs on a custom provider whose key is set, while login status still says not logged in", async () => {
+  const home = folder("codex-custom-provider")
+  writeFileSync(
+    join(home, "config.toml"),
+    'model = "gpt-5.6-terra"\nmodel_provider = "corp"\n\n[model_providers.corp]\nname = "Corp"\nbase_url = "https://llm.corp.example/v1"\nenv_key = "CORP_KEY"\n',
+  )
+  const keyed = { CODEX_HOME: home, CORP_KEY: "secret" }
+  assert.equal(command("codex", ["login", "status"], keyed).code, 1)
+  const client = new Client("codex", [], keyed)
+  const sessionId = await client.start(folder("cwd"))
+  await client.prompt(sessionId, "hi")
+  await client.stop()
+  const unkeyed = new Client("codex", [], { CODEX_HOME: home })
+  await unkeyed.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
+  await assert.rejects(unkeyed.call("session/new", { cwd: folder("cwd"), mcpServers: [] }))
+  await unkeyed.stop()
+})
+
+test("the codex provider reader follows the selected profile and skips OpenAI-signed providers", () => {
+  assert.deepEqual(selectedProvider('profile = "work"\n[profiles.work]\nmodel_provider = "corp"\n[model_providers.corp]\nenv_key = "K"\n'), { id: "corp", envKey: "K" })
+  assert.equal(selectedProvider('model_provider = "openai"\n'), null)
+  assert.equal(selectedProvider('model_provider = "corp"\n[model_providers.corp]\nrequires_openai_auth = true\n'), null)
+  assert.equal(selectedProvider('model_provider = "amazon-bedrock"\n'), null)
 })
