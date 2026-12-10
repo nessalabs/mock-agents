@@ -194,11 +194,18 @@ test("allowAfterStop: a review open at Stop has its allowed branch played after 
     await until(() => sent(setup.control, "session/request_permission").length === 1, "the review")
     setup.client.peer.notify("session/cancel", { sessionId: setup.id })
     assert.deepEqual(await prompt, { stopReason: "cancelled" })
-    const answeredAt = setup.client.updates.length
     if (adversarial) {
       await until(() => said(setup.client).includes("went ahead"), "the allowed branch after Stop")
       assert.equal(readFileSync(join(setup.cwd, "NOTES.md"), "utf8"), "written")
-      assert.ok(setup.client.updates.length > answeredAt, "the allowed branch speaks after the turn answered cancelled")
+      const order = readFileSync(join(setup.control, "frames.jsonl"), "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { direction: string; frame: JsonObject })
+        .filter((line) => line.direction === "sent")
+        .map((line) => JSON.stringify(line.frame))
+      const cancelledAt = order.findIndex((frame) => frame.includes('"stopReason":"cancelled"'))
+      const spokeAt = order.findIndex((frame) => frame.includes("went ahead"))
+      assert.ok(cancelledAt >= 0 && spokeAt > cancelledAt, "the allowed branch speaks after the turn answered cancelled")
     } else {
       await quiet(200)
       assert.equal(existsSync(join(setup.cwd, "NOTES.md")), false)
