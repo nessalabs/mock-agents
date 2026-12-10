@@ -484,3 +484,18 @@ test("a limited mock-agy login fails a turn with its quota error and shows no qu
   await assert.rejects(client.prompt(sessionId, "hi"), (error: RpcError) => error.code === 429)
   await client.stop()
 })
+
+test("claude auth status and --version answer as the CLI does for a provider chosen by the shell or the settings file", () => {
+  const version = command("claude", ["--version"], {})
+  assert.match(version.stdout, /^\d+\.\d+\.\d+ /)
+  const bare = folder("claude-provider-none")
+  assert.equal(command("claude", ["auth", "status"], { CLAUDE_CONFIG_DIR: bare }).code, 1)
+  const shell = command("claude", ["auth", "status", "--json"], { CLAUDE_CONFIG_DIR: bare, CLAUDE_CODE_USE_VERTEX: "1" })
+  assert.equal(shell.code, 0)
+  assert.deepEqual(JSON.parse(shell.stdout), { loggedIn: true, authMethod: "third_party", apiProvider: "vertex" })
+  const configured = folder("claude-provider-settings")
+  writeFileSync(join(configured, "settings.json"), JSON.stringify({ env: { CLAUDE_CODE_USE_BEDROCK: "1" } }))
+  const file = command("claude", ["auth", "status", "--json"], { CLAUDE_CONFIG_DIR: configured })
+  assert.equal(file.code, 0)
+  assert.deepEqual(JSON.parse(file.stdout), { loggedIn: true, authMethod: "third_party", apiProvider: "bedrock" })
+})

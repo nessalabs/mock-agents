@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { AgentContext, type AgentOptions, hostOptions, launchedModel, modelHost, modelEndpoint } from "../engine/agent.js"
 import { hunk } from "../engine/diff.js"
+import { recordLaunch } from "../eval/launches.js"
 import type { Json, JsonObject } from "../engine/jsonrpc.js"
 import type { McpServer } from "../engine/mcp.js"
 import {
@@ -16,7 +17,8 @@ import {
   type TurnHost,
   type TurnWire,
 } from "../engine/turns.js"
-import { claudeCliModel } from "../model/launch.js"
+import { type ClaudeProvider, selected } from "../model/claude-provider.js"
+import { claudeArgvSettings, claudeCliModel } from "../model/launch.js"
 import { FAILURES, MODEL, initializeResponse, systemInit } from "../profiles/claude-native.js"
 
 const HOOK_AFTER_RESULT_MS = 20
@@ -485,8 +487,16 @@ function textOf(message: JsonObject): string {
     .join("\n")
 }
 
-export function serveClaudeStreamJson(options: AgentOptions, argv: readonly string[]): { exit(code: number): void } {
+function providerOf(options: AgentOptions, argv: readonly string[]): ClaudeProvider | undefined {
+  const settingsEnv = object(object(claudeArgvSettings(argv))["env"])
+  return selected(settingsEnv) ?? selected(options.env) ?? undefined
+}
+
+export function serveClaudeStreamJson(given: AgentOptions, argv: readonly string[]): { exit(code: number): void } {
   const args = streamJsonArgs(argv)
+  const provider = providerOf(given, argv)
+  const options: AgentOptions = provider === undefined ? given : { ...given, provider }
+  recordLaunch(options.control, argv, options.env, provider ?? null)
   const context = new AgentContext(options)
   const cwd = process.cwd()
   const write = (frame: JsonObject): void => void process.stdout.write(`${JSON.stringify(frame)}\n`)
@@ -518,7 +528,7 @@ export function serveClaudeStreamJson(options: AgentOptions, argv: readonly stri
           const ids = object(matcher)["hookCallbackIds"]
           return Array.isArray(ids) ? ids.map(String) : []
         })
-        reply(requestId, initializeResponse(context.login(), wire.permissionMode))
+        reply(requestId, initializeResponse(context.login(), wire.permissionMode, provider))
         return
       }
       case "interrupt":
