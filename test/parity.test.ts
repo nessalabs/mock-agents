@@ -668,6 +668,26 @@ test("mock-claude picks the session model the way claude-agent-acp 0.76.0 with C
   assert.equal(set.current, "default")
   assert.deepEqual(set.choices, ["default", "opus[1m]", "sonnet", "haiku", "claude-unlisted-9"])
 
+  const overrides = { "claude-opus-5-5": "arn:aws:bedrock:eu-1:0:application-inference-profile/opus" }
+  const aliased = modelOf(
+    await openClaude(
+      { ANTHROPIC_MODEL: "claude-opus-5-5" },
+      { model: "claude-opus-5-5", settings: { modelOverrides: overrides, availableModels: ["claude-opus-5-5"] } },
+    ),
+  )
+  assert.equal(aliased.current, overrides["claude-opus-5-5"])
+  assert.ok(aliased.choices.includes(overrides["claude-opus-5-5"]))
+  const home = folder("claude-user-settings")
+  mkdirSync(home, { recursive: true })
+  writeFileSync(join(home, "settings.json"), JSON.stringify({ availableModels: ["claude-opus-5-5"] }))
+  const fromUser = (sources: string[]) =>
+    openClaude(
+      { ANTHROPIC_MODEL: "claude-opus-5-5", CLAUDE_CONFIG_DIR: home },
+      { model: "claude-opus-5-5", settingSources: sources, settings: { modelOverrides: overrides } },
+    )
+  assert.equal(modelOf(await fromUser(["user"])).current, overrides["claude-opus-5-5"])
+  assert.equal(modelOf(await fromUser([])).current, "claude-opus-5-5")
+
   const moded = await openClaude({}, { permissionMode: "acceptEdits" })
   assert.equal((moded["modes"] as JsonObject)["currentModeId"], "default")
   assert.equal(

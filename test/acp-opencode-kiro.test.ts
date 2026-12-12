@@ -185,8 +185,16 @@ test("mock-kiro manages session modes, auth status, signed-out refusal, --help u
 
   const kiroHome = folder("kiro-home")
   assert.equal(command("kiro", ["login", "status"], { KIRO_HOME: kiroHome }).code, 1)
+  const whoamiOut = command("kiro", ["whoami", "--format", "json"], { KIRO_HOME: kiroHome })
+  assert.equal(whoamiOut.code, 1)
+  assert.deepEqual(JSON.parse(whoamiOut.stdout), { account: null })
   assert.equal(command("kiro", ["login", "--account", "dev@kiro.dev"], { KIRO_HOME: kiroHome }).code, 0)
   const status = command("kiro", ["login", "status"], { KIRO_HOME: kiroHome })
+  const whoami = command("kiro", ["whoami", "--format", "json"], { KIRO_HOME: kiroHome })
+  assert.equal(whoami.code, 0)
+  const [first, ...rest] = whoami.stdout.trim().split("\n")
+  assert.deepEqual(JSON.parse(first ?? ""), { accountType: "BuilderId", email: "dev@kiro.dev" })
+  assert.equal(rest.length, 1)
   assert.equal(status.code, 0)
   assert.equal(JSON.parse(status.stdout).authMethod, "kiro")
 

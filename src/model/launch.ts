@@ -39,6 +39,10 @@ export function claudeSessionSettings(params: Json | undefined): Json | undefine
   return field(field(field(field(params, "_meta"), "claudeCode"), "options"), "settings")
 }
 
+export function claudeSettingSources(params: Json | undefined): Json | undefined {
+  return field(field(field(field(params, "_meta"), "claudeCode"), "options"), "settingSources")
+}
+
 export function claudeSessionPin(params: Json | undefined): string | undefined {
   return text(field(field(field(field(params, "_meta"), "claudeCode"), "options"), "model"))
 }

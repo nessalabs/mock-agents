@@ -30,7 +30,9 @@ const defaultIo: Io = {
 function usage(profile: Profile): string {
   const login =
     profile.agent === "codex" || profile.agent === "kiro"
-      ? "login [status] | logout"
+      ? profile.agent === "kiro"
+        ? "login [status] | logout | whoami --format json"
+        : "login [status] | logout"
       : profile.agent === "antigravity"
         ? "acp --login"
         : profile.account
@@ -121,6 +123,21 @@ function loginCommand(profile: Profile, args: string[], io: Io): number {
   return 2
 }
 
+function whoamiCommand(profile: Profile, args: string[], io: Io): number {
+  const location = profile.account
+  if (!location || args[0] !== "--format" || args[1] !== "json") {
+    io.err(usage(profile))
+    return 2
+  }
+  const state = readLogin(accountFile(location, io.env), new Date())
+  if (state.kind !== "signed-in") {
+    io.out(JSON.stringify({ account: null }))
+    return 1
+  }
+  io.out(`${JSON.stringify({ accountType: "BuilderId", email: state.login.account })}\nSigned in with Builder ID (mock)`)
+  return 0
+}
+
 function usageCommand(profile: Profile, args: string[], io: Io): number {
   const { values, positionals } = parseArgs({
     args,
@@ -168,6 +185,7 @@ export function main(agent: string, argv: string[], io: Io = defaultIo, entry: s
   if (command === "auth" && profile.agent !== "codex") return loginCommand(profile, rest, io)
   if (command === "login" && (profile.agent === "codex" || profile.agent === "kiro"))
     return loginCommand(profile, rest[0] === "status" ? rest : ["login", ...rest], io)
+  if (command === "whoami" && profile.agent === "kiro") return whoamiCommand(profile, rest, io)
   if (command === "logout" && (profile.agent === "codex" || profile.agent === "kiro"))
     return loginCommand(profile, ["logout", ...rest], io)
   if (profile.agent === "antigravity" && command === "acp" && rest.includes("--login")) {
