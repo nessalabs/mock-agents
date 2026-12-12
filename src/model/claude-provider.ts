@@ -30,14 +30,27 @@ export function claudeConfigDir(env: NodeJS.ProcessEnv): string {
   return configured !== undefined && configured !== "" ? configured : join(env["HOME"] ?? homedir(), ".claude")
 }
 
-export function userSettingsEnv(env: NodeJS.ProcessEnv): Readonly<Record<string, unknown>> {
+export function userSettings(env: NodeJS.ProcessEnv): Readonly<Record<string, unknown>> {
   const path = join(claudeConfigDir(env), "settings.json")
   if (!existsSync(path) || statSync(path).size > SETTINGS_LIMIT) return {}
   try {
-    return record(record(JSON.parse(readFileSync(path, "utf8")))["env"])
+    return record(JSON.parse(readFileSync(path, "utf8")))
   } catch {
     return {}
   }
+}
+
+export function userSettingsEnv(env: NodeJS.ProcessEnv): Readonly<Record<string, unknown>> {
+  return record(userSettings(env)["env"])
+}
+
+export function listedAs(model: string | undefined, sessionSettings: unknown, sources: unknown, env: NodeJS.ProcessEnv): string | undefined {
+  if (model === undefined) return undefined
+  const session = record(sessionSettings)
+  const user = Array.isArray(sources) && sources.includes("user") ? userSettings(env) : {}
+  const available = session["availableModels"] ?? user["availableModels"]
+  const target = record(session["modelOverrides"] ?? user["modelOverrides"])[model]
+  return Array.isArray(available) && typeof target === "string" && target !== "" ? target : undefined
 }
 
 export function claudeProvider(env: NodeJS.ProcessEnv): ClaudeProvider | null {
