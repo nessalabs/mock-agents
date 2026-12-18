@@ -253,7 +253,7 @@ class AcpWire implements TurnWire {
     const kind = this.profile.mcpToolKind ?? tool.kind ?? "other"
     const meta = this.profile.toolMeta?.({
       title: tool.title,
-      kind,
+      kind: tool.kind ?? kind,
       ...(tool.call ? { call: tool.call } : {}),
     })
     const rawInput = tool.rawInput ?? (tool.call ? (tool.call.arguments ?? {}) : undefined)

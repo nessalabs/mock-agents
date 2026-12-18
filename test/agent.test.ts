@@ -195,7 +195,7 @@ test("mock-claude names each tool it asks about the way claude-agent-acp does", 
             title: "Edit notes",
             kind: "edit",
             rawInput: { file_path: "notes.txt", old_string: "a", new_string: "b" },
-            allow: [{ do: "end" }],
+            allow: [{ do: "tool", title: "Read notes", kind: "read" }, { do: "end" }],
             deny: [{ do: "end" }],
           },
         ],
@@ -206,8 +206,8 @@ test("mock-claude names each tool it asks about the way claude-agent-acp does", 
   await client.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
   const opened = (await client.call("session/new", { cwd: folder("cwd"), mcpServers: [] })) as JsonObject
   await client.prompt(String(opened["sessionId"]), "edit")
-  const call = client.updates.map((each) => each["update"] as JsonObject).find((update) => update["sessionUpdate"] === "tool_call")
-  assert.deepEqual(call?.["_meta"], { claudeCode: { toolName: "Edit" } })
+  const calls = client.updates.map((each) => each["update"] as JsonObject).filter((update) => update["sessionUpdate"] === "tool_call")
+  assert.deepEqual(calls.map((call) => call["_meta"]), [{ claudeCode: { toolName: "Edit" } }, { claudeCode: { toolName: "Read" } }])
   await client.stop()
 })
 
