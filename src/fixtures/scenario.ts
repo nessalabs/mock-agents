@@ -88,6 +88,13 @@ export type Step =
   | { readonly do: "wait-cancel" }
   | { readonly do: "fail"; readonly message?: string; readonly rpc?: { code: number; data?: Json } }
   | { readonly do: "usage-limit" }
+  | {
+      readonly do: "session-failure"
+      readonly category: string
+      readonly title: string
+      readonly actions?: readonly Json[]
+      readonly severity?: "error" | "warning"
+    }
   | { readonly do: "auth-required" }
   | { readonly do: "sign-in-expired" }
   | { readonly do: "end"; readonly usage?: JsonObject; readonly stopReason?: "end_turn" | "max_tokens" | "refusal" }
@@ -127,6 +134,7 @@ const STEP_FIELDS: Record<Step["do"], { required: string[]; optional: string[] }
   "wait-cancel": { required: [], optional: [] },
   fail: { required: [], optional: ["message"] },
   "usage-limit": { required: [], optional: [] },
+  "session-failure": { required: ["category", "title"], optional: ["actions", "severity"] },
   "auth-required": { required: [], optional: [] },
   "sign-in-expired": { required: [], optional: [] },
   end: { required: [], optional: ["usage", "stopReason"] },
@@ -220,6 +228,9 @@ const FIELD_TYPES: Record<string, Check> = {
   usage: isObject,
   stopReason: oneOf("end_turn", "max_tokens", "refusal"),
   code: isNumber,
+  category: isNonEmpty,
+  actions: isList,
+  severity: oneOf("error", "warning"),
 }
 
 const BRANCH_STEPS = new Set(["text", "thought", "tool", "edit", "run", "fail", "end", "pause"])

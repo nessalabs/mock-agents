@@ -1,5 +1,6 @@
 import type { LoginState } from "../accounts/store.js"
 import type { JsonObject } from "../engine/jsonrpc.js"
+import type { McpCall } from "../fixtures/scenario.js"
 import {
   type Profile,
   mcpHandshake,
@@ -39,6 +40,7 @@ export const claude: Profile = {
   permissionShowsOldText: false,
   mcpHandshake: mcpHandshake("claude"),
   mcpCallMeta: (id) => ({ "claudecode/toolUseId": id }),
+  toolMeta: claudeToolMeta,
   accountVariable: "CLAUDE_CONFIG_DIR",
   modelPick: (params, env) => {
     const settings = claudeSessionSettings(params)
@@ -55,4 +57,21 @@ export const claude: Profile = {
   },
   mcpToolKind: "other",
   failureText: (kind) => (kind === "usage-limit" || kind === "sign-in-expired" ? FAILURES[kind].text : undefined),
+}
+
+const CLAUDE_TOOL_BY_KIND: Readonly<Record<string, string>> = {
+  read: "Read",
+  edit: "Edit",
+  search: "Grep",
+  execute: "Bash",
+  fetch: "WebFetch",
+}
+
+function claudeToolMeta(tool: { readonly title: string; readonly kind?: string; readonly call?: McpCall }): JsonObject | undefined {
+  const toolName = tool.call
+    ? `mcp__${tool.call.server}__${tool.call.tool}`
+    : tool.kind && Object.hasOwn(CLAUDE_TOOL_BY_KIND, tool.kind)
+      ? CLAUDE_TOOL_BY_KIND[tool.kind]
+      : undefined
+  return toolName === undefined ? undefined : { claudeCode: { toolName } }
 }

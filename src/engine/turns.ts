@@ -36,8 +36,20 @@ export interface Failure {
 }
 
 
+export interface SessionFailure {
+  readonly severity: "error" | "warning"
+  readonly category: string
+  readonly title: string
+  readonly actions: readonly Json[]
+}
+
 export type Settled =
-  | { readonly kind: "stopped"; readonly reason: StopReason; readonly usage?: JsonObject }
+  | {
+      readonly kind: "stopped"
+      readonly reason: StopReason
+      readonly usage?: JsonObject
+      readonly sessionFailure?: SessionFailure
+    }
   | { readonly kind: "failed"; readonly failure: Failure }
   | { readonly kind: "refused"; readonly reason: "busy" | "closed" }
 
@@ -262,6 +274,7 @@ export class MockSession {
   private readonly asks = new Map<number, { handle: number; cancel: () => void }>()
   private readonly failures = new Map<number, Failure>()
   private readonly usages = new Map<number, JsonObject>()
+  private readonly sessionFailures = new Map<number, SessionFailure>()
   private incoming: Pending | undefined
   private readonly steers = new Map<number, string>()
   private readonly children = new Map<number, ChildProcess>()
@@ -425,15 +438,18 @@ export class MockSession {
       })
     const usage = this.usages.get(turn)
     const failure = this.failures.get(turn)
+    const sessionFailure = this.sessionFailures.get(turn)
     this.prompts.delete(turn)
     this.usages.delete(turn)
     this.failures.delete(turn)
+    this.sessionFailures.delete(turn)
     switch (outcome.kind) {
       case "stopped":
         this.wire.settled(turn, {
           kind: "stopped",
           reason: outcome.reason,
           ...(usage && outcome.reason !== "cancelled" ? { usage } : {}),
+          ...(sessionFailure && outcome.reason !== "cancelled" ? { sessionFailure } : {}),
         })
         return
       case "failed":
@@ -653,6 +669,14 @@ export class MockSession {
           throw new TurnFailure({ kind: "auth-required", message: "Authentication required" })
         case "sign-in-expired":
           throw new TurnFailure({ kind: "sign-in-expired", message: "sign-in expired" })
+        case "session-failure":
+          this.sessionFailures.set(turn, {
+            severity: current.severity ?? "error",
+            category: current.category,
+            title: current.title,
+            actions: current.actions ?? [],
+          })
+          return "end_turn"
         case "end":
           if (current.usage) this.usages.set(turn, current.usage)
           return current.stopReason ?? "end_turn"
