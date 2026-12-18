@@ -159,6 +159,32 @@ test("signed out, expired and limited accounts answer with each agent's own fram
   await limited.stop()
 })
 
+test("a session failure is typed on the prompt result only for a client that asks for it", async () => {
+  const failure = { severity: "error", category: "limit", title: "You've hit your usage limit.", actions: [] }
+  const scenario = () =>
+    scenarioFile({ turns: [{ steps: [{ do: "session-failure", category: "limit", title: failure.title, actions: [] }] }] })
+  const asking = new Client("codex", ["--scenario", scenario()], signedIn("codex"))
+  await asking.call("initialize", {
+    protocolVersion: 1,
+    clientCapabilities: { _meta: { jetbrains: { air: { version: 1, capabilities: ["sessionFailure"] } } } },
+  })
+  const typed = (await asking.call("session/new", { cwd: folder("cwd"), mcpServers: [] })) as JsonObject
+  assert.deepEqual(await asking.prompt(String(typed["sessionId"]), "go"), {
+    stopReason: "end_turn",
+    _meta: { jetbrains: { air: { sessionFailure: failure } } },
+  })
+  assert.equal(asking.kinds().includes("agent_message_chunk"), false)
+  await asking.stop()
+
+  const plain = new Client("codex", ["--scenario", scenario()], signedIn("codex"))
+  await plain.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
+  const untyped = (await plain.call("session/new", { cwd: folder("cwd"), mcpServers: [] })) as JsonObject
+  assert.deepEqual(await plain.prompt(String(untyped["sessionId"]), "go"), { stopReason: "end_turn" })
+  const said = plain.updates.map((each) => each["update"] as JsonObject).find((update) => update["sessionUpdate"] === "agent_message_chunk")
+  assert.deepEqual(said?.["content"], { type: "text", text: failure.title })
+  await plain.stop()
+})
+
 test("two account folders stay apart", async () => {
   const work = signedIn("codex", ["--account", "work"])
   const personal = { CODEX_HOME: folder("codex-personal") }

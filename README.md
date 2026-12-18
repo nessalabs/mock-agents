@@ -280,6 +280,7 @@ and is refused.
 | `wait-cancel` | waits for `session/cancel` |
 | `fail` | fails the prompt with `-32603` and `message` |
 | `usage-limit`, `auth-required`, `sign-in-expired` | fails the prompt with the agent's own frame |
+| `session-failure` | ends the turn as `end_turn` with a typed failure (`category`, `title`, `actions`, `severity`, default `error`) on the prompt result's `_meta.jetbrains.air.sessionFailure`, when the client asked for `sessionFailure` in `initialize` (`clientCapabilities._meta.jetbrains.air.capabilities`); otherwise it writes `title` into the reply, as the harness does without that capability |
 | `end` | ends the turn (`stopReason`, `usage`) |
 | `crash` | exits the process with `code` |
 | `hang` | never answers until cancelled |

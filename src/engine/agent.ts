@@ -217,6 +217,7 @@ class AcpWire implements TurnWire {
     private readonly sessionId: string,
     private readonly cwd: string,
     private readonly asks: () => boolean,
+    private readonly typedFailures: () => boolean,
   ) {}
 
   private update(update: JsonObject): void {
@@ -420,9 +421,18 @@ class AcpWire implements TurnWire {
     this.prompts.delete(turn)
     if (!prompt) return
     switch (settled.kind) {
-      case "stopped":
-        prompt.resolve(settled.usage ? { stopReason: settled.reason, usage: settled.usage } : { stopReason: settled.reason })
+      case "stopped": {
+        const failure = settled.sessionFailure
+        if (failure && !this.typedFailures()) this.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: failure.title } })
+        prompt.resolve({
+          stopReason: settled.reason,
+          ...(settled.usage ? { usage: settled.usage } : {}),
+          ...(failure && this.typedFailures()
+            ? { _meta: { jetbrains: { air: { sessionFailure: { severity: failure.severity, category: failure.category, title: failure.title, actions: [...failure.actions] } } } } }
+            : {}),
+        })
         return
+      }
       case "failed": {
         const frame = this.frame(settled.failure)
         const said = settled.failure.said ?? this.profile.failureText?.(settled.failure.kind)
@@ -458,6 +468,7 @@ export class MockAgent {
   private readonly listing: ModelListing = { listing: null }
   private readonly context: AgentContext
   private takesQuestions = false
+  private takesSessionFailures = false
 
   constructor(
     private readonly peer: Peer,
@@ -491,6 +502,7 @@ export class MockAgent {
     const capabilities = params["clientCapabilities"]
     const elicitation = typeof capabilities === "object" && capabilities !== null && !Array.isArray(capabilities) ? capabilities["elicitation"] : undefined
     this.takesQuestions = typeof elicitation === "object" && elicitation !== null && !Array.isArray(elicitation) && elicitation["form"] !== undefined
+    this.takesSessionFailures = asksForSessionFailures(capabilities)
     const result = this.profile.initialize()
     const status = this.profile.authStatus(this.context.login())
     if (status) setImmediate(() => this.peer.notify("_auth/status_update", status))
@@ -529,7 +541,7 @@ export class MockAgent {
     launched = launchedModel(this.context, this.options, modelEndpoint(this.options, { sessionParams: params }), { listing: this.listing }),
   ): Live {
     const cwd = String(params["cwd"] ?? process.cwd())
-    const wire = new AcpWire(this.peer, this.profile, id, cwd, () => this.takesQuestions)
+    const wire = new AcpWire(this.peer, this.profile, id, cwd, () => this.takesQuestions, () => this.takesSessionFailures)
     const host: TurnHost = {
       queue: this.profile.promptQueue,
       ...(this.profile.steering ? { steering: this.profile.steering } : {}),
@@ -752,4 +764,20 @@ export function serve(options: AgentOptions, input: Readable = process.stdin, ou
   const exit = (code: number): void => (agent.current ? agent.current.exit(code) : options.exit(code))
   agent.current = new MockAgent(new Peer(input, output, controlTap(options.control, options.env, exit)), options)
   return agent.current
+}
+
+function asksForSessionFailures(capabilities: Json | undefined): boolean {
+  const air = pathOf(capabilities, ["_meta", "jetbrains", "air"])
+  if (typeof air !== "object" || air === null || Array.isArray(air)) return false
+  const asked = air["capabilities"]
+  return Array.isArray(asked) && asked.includes("sessionFailure")
+}
+
+function pathOf(value: Json | undefined, keys: readonly string[]): Json | undefined {
+  let at = value
+  for (const key of keys) {
+    if (typeof at !== "object" || at === null || Array.isArray(at)) return undefined
+    at = at[key]
+  }
+  return at
 }
