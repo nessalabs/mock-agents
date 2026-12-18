@@ -185,6 +185,32 @@ test("a session failure is typed on the prompt result only for a client that ask
   await plain.stop()
 })
 
+test("mock-claude names each tool it asks about the way claude-agent-acp does", async () => {
+  const scenario = scenarioFile({
+    turns: [
+      {
+        steps: [
+          {
+            do: "permission",
+            title: "Edit notes",
+            kind: "edit",
+            rawInput: { file_path: "notes.txt", old_string: "a", new_string: "b" },
+            allow: [{ do: "end" }],
+            deny: [{ do: "end" }],
+          },
+        ],
+      },
+    ],
+  })
+  const client = new Client("claude", ["--scenario", scenario], signedIn("claude"))
+  await client.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
+  const opened = (await client.call("session/new", { cwd: folder("cwd"), mcpServers: [] })) as JsonObject
+  await client.prompt(String(opened["sessionId"]), "edit")
+  const call = client.updates.map((each) => each["update"] as JsonObject).find((update) => update["sessionUpdate"] === "tool_call")
+  assert.deepEqual(call?.["_meta"], { claudeCode: { toolName: "Edit" } })
+  await client.stop()
+})
+
 test("two account folders stay apart", async () => {
   const work = signedIn("codex", ["--account", "work"])
   const personal = { CODEX_HOME: folder("codex-personal") }
