@@ -1,5 +1,6 @@
 import type { LoginState } from "../accounts/store.js"
 import type { JsonObject } from "../engine/jsonrpc.js"
+import { CODEX_MODEL, codexConfiguredModel } from "../model/launch.js"
 import { UNAUTHORIZED_MESSAGE, USAGE_LIMIT_MESSAGE, acpFrame } from "./codex-failures.js"
 import { type Profile, clone, mcpHandshake, recording, resultOf } from "./profile.js"
 
@@ -26,6 +27,10 @@ export const codex: Profile = {
   refusesUnknownMode: true,
   mcpHandshake: mcpHandshake("codex"),
   accountVariable: "CODEX_HOME",
+  modelPick: (_params, env) => {
+    const named = codexConfiguredModel(env)
+    return named === undefined ? undefined : { added: [named], asked: named, runs: named, fallback: CODEX_MODEL }
+  },
   initialize: () => clone(resultOf(frames, 1)),
   authStatus(login: LoginState): JsonObject {
     if (login.kind !== "signed-in") return { authStatus: { kind: "none", label: "Not logged in" } }

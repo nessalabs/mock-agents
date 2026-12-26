@@ -100,6 +100,11 @@ export function claudeLaunch(env: NodeJS.ProcessEnv, settings: Json | undefined,
   }
 }
 
+export function codexConfiguredModel(env: NodeJS.ProcessEnv): string | undefined {
+  const config = text(env["CODEX_CONFIG"])
+  return config === undefined ? undefined : text(field(JSON.parse(config) as Json, "model"))
+}
+
 export function codexHome(env: NodeJS.ProcessEnv): string {
   return text(env["CODEX_HOME"]) ?? join(text(env["HOME"]) ?? homedir(), ".codex")
 }
@@ -127,7 +132,7 @@ export function codexLaunch(env: NodeJS.ProcessEnv): ModelLaunch | null {
   if (wire !== "responses") throw new Error(`config.toml: model provider ${id} is not wire_api "responses"`)
   const args = auth?.["args"]
   const refresh = auth?.["refresh_interval_ms"]
-  const model = config["model"]
+  const model = codexConfiguredModel(env) ?? config["model"]
   return {
     agent: "codex",
     api: "responses",

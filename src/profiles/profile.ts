@@ -49,7 +49,7 @@ export interface Profile {
   readonly requiresPermissionForTool?: (tool: ToolStep, env: NodeJS.ProcessEnv) => PermissionStep | undefined
   readonly accountVariable?: string
   readonly modeIsModel?: boolean
-  readonly modelPick?: (params: JsonObject, env: NodeJS.ProcessEnv) => ModelPick
+  readonly modelPick?: (params: JsonObject, env: NodeJS.ProcessEnv) => ModelPick | undefined
 }
 
 export const AUTH_REQUIRED: ErrorFrame = { code: -32000, message: "Authentication required" }
