@@ -132,7 +132,7 @@ export function codexLaunch(env: NodeJS.ProcessEnv): ModelLaunch | null {
   if (wire !== "responses") throw new Error(`config.toml: model provider ${id} is not wire_api "responses"`)
   const args = auth?.["args"]
   const refresh = auth?.["refresh_interval_ms"]
-  const model = config["model"]
+  const model = codexConfiguredModel(env) ?? config["model"]
   return {
     agent: "codex",
     api: "responses",

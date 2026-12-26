@@ -632,8 +632,8 @@ async function openClaude(env: NodeJS.ProcessEnv, options: JsonObject): Promise<
 }
 
 test("mock-codex offers and runs the model CODEX_CONFIG names the way codex-acp 1.12.0 does", async () => {
-  const open = async (config?: JsonObject): Promise<JsonObject> => {
-    const client = new Client("codex", ["--assume-signed-in"], config ? { CODEX_CONFIG: JSON.stringify(config) } : {})
+  const open = async (config?: JsonObject, env: NodeJS.ProcessEnv = {}): Promise<JsonObject> => {
+    const client = new Client("codex", ["--assume-signed-in"], { CODEX_CONFIG: config ? JSON.stringify(config) : "", ...env })
     await client.call("initialize", { protocolVersion: 1, clientCapabilities: {} })
     const opened = (await client.call("session/new", { cwd: folder("cwd"), mcpServers: [] })) as JsonObject
     await client.stop()
@@ -644,6 +644,16 @@ test("mock-codex offers and runs the model CODEX_CONFIG names the way codex-acp 
   assert.deepEqual(modelOf(await open({ approval_policy: "on-request" })), plain)
   assert.deepEqual(modelOf(await open({ model: "gpt-5.6-sol" })), { current: "gpt-5.6-sol", choices: plain.choices })
   assert.deepEqual(modelOf(await open({ model: "gpt-6.1-sol" })), { current: "gpt-6.1-sol", choices: [...plain.choices, "gpt-6.1-sol"] })
+
+  const home = folder("codex-on-a-provider")
+  mkdirSync(home, { recursive: true })
+  writeFileSync(
+    join(home, "config.toml"),
+    'model = "gpt-5.6-luna"\nmodel_provider = "p"\n[model_providers.p]\nbase_url = "http://127.0.0.1:9"\n[model_providers.p.auth]\ncommand = "/bin/true"\n',
+  )
+  const onProvider = { CODEX_HOME: home }
+  assert.equal(modelOf(await open(undefined, onProvider)).current, "gpt-5.6-luna")
+  assert.equal(modelOf(await open({ model: "gpt-6.1-sol" }, onProvider)).current, "gpt-6.1-sol")
 })
 
 test("mock-claude picks the session model the way claude-agent-acp 0.76.0 with Claude Code 2.1.257 does", async () => {
