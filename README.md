@@ -219,6 +219,9 @@ fake model. See [docs/native-clis.md](docs/native-clis.md).
 | OpenCode, Kiro | approximate | approximate | `-32000` |
 | Antigravity | approximate (from notes on a 1.5.25 recording) | approximate: config options `model`, `thought_level`, `mode`, tier in `_meta.antigravity.tier` | signed out: `-32000`; limit: `429` (not yet recorded); `auth/status` and `quota/read` answer `-32601` as the real one does |
 
+A Codex `session/new` runs on the model `CODEX_CONFIG` names, and offers it beside
+its own list, as codex-acp 1.12.0 does.
+
 A Claude `session/new` picks its model the way claude-agent-acp 0.76.0 with
 Claude Code 2.1.257 does (checked against the real binaries). The CLI runs
 `_meta.claudeCode.options.model`, else `ANTHROPIC_MODEL`, else the session's

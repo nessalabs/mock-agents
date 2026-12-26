@@ -100,6 +100,11 @@ export function claudeLaunch(env: NodeJS.ProcessEnv, settings: Json | undefined,
   }
 }
 
+export function codexConfiguredModel(env: NodeJS.ProcessEnv): string | undefined {
+  const config = text(env["CODEX_CONFIG"])
+  return config === undefined ? undefined : text(field(JSON.parse(config) as Json, "model"))
+}
+
 export function codexHome(env: NodeJS.ProcessEnv): string {
   return text(env["CODEX_HOME"]) ?? join(text(env["HOME"]) ?? homedir(), ".codex")
 }
