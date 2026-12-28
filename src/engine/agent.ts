@@ -331,8 +331,8 @@ class AcpWire implements TurnWire {
           })
         : []
     const kind = permission.kind ?? "other"
-    const meta = this.profile.toolMeta?.({ title: permission.title, kind })
-    const rawInput = permission.rawInput ?? this.profile.permissionRawInput?.(permission)
+    const meta = this.profile.toolMeta?.({ title: permission.title, kind, ...(permission.call ? { call: permission.call } : {}) })
+    const rawInput = permission.rawInput ?? (permission.call ? (permission.call.arguments ?? {}) : undefined) ?? this.profile.permissionRawInput?.(permission)
     return {
       toolCallId: id,
       title: permission.title,
