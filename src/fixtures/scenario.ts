@@ -50,6 +50,7 @@ export type Step =
       readonly title: string
       readonly kind?: ToolKind
       readonly rawInput?: JsonObject
+      readonly call?: McpCall & { readonly arguments?: JsonObject }
       readonly allow?: readonly Step[]
       readonly deny?: readonly Step[]
       readonly cancelled?: readonly Step[]
@@ -120,7 +121,7 @@ const STEP_FIELDS: Record<Step["do"], { required: string[]; optional: string[] }
   thought: { required: ["chunks"], optional: [] },
   plan: { required: ["entries"], optional: [] },
   tool: { required: ["title"], optional: ["kind", "status", "output", "locations", "rawInput", "requireApproval", "call", "save", "times", "keepErrors"] },
-  permission: { required: ["title"], optional: ["kind", "rawInput", "allow", "deny", "cancelled"] },
+  permission: { required: ["title"], optional: ["kind", "rawInput", "call", "allow", "deny", "cancelled"] },
   edit: { required: ["path", "newText"], optional: ["oldText"] },
   run: { required: ["script"], optional: ["save", "title", "background", "outlives"] },
   write: { required: ["path", "text"], optional: [] },
@@ -279,6 +280,8 @@ function checkSteps(steps: unknown, where: string, branch: boolean): void {
     if (kind === "tool" && "save" in step && !("call" in step)) throw new Error(`${at}: "save" needs "call"`)
     if ("outlives" in step && !("background" in step)) throw new Error(`${at}: "outlives" needs "background"`)
     if (kind === "permission") {
+      const call = step["call"] as { arguments?: unknown } | undefined
+      if (typeof call?.arguments === "string") throw new Error(`${at}: a permission's "call" gives its arguments as an object`)
       for (const answer of ["allow", "deny", "cancelled"]) {
         if (answer in step) checkSteps(step[answer], `${at}.${answer}`, true)
       }

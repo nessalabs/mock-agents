@@ -3,7 +3,7 @@ import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { join } from "node:path"
 import { test } from "node:test"
-import type { JsonObject } from "../src/engine/jsonrpc.js"
+import type { Json, JsonObject } from "../src/engine/jsonrpc.js"
 import { RpcError } from "../src/engine/jsonrpc.js"
 import { Client, Wire, command, fixture, folder, scenarioFile } from "./client.js"
 import { legacySseServer, streamableServer } from "./http-mcp.js"
@@ -103,6 +103,23 @@ test("a permission follows the client's answer, and full access asks nothing", a
   await client.prompt(sessionId, "go")
   assert.equal(asked, 1)
   assert.equal(readFileSync(join(cwd, "notes.txt"), "utf8"), "yes")
+  await client.stop()
+})
+
+test("a permission can name the MCP tool it is about", async () => {
+  const call = { server: "nessa-agents", tool: "read_transcript", arguments: { limit: 5 } }
+  const scenario = scenarioFile({ turns: [{ steps: [{ do: "permission", title: "Read the chat", call }, { do: "end" }] }] })
+  const client = new Client("claude", ["--scenario", scenario], signedIn("claude"))
+  const sessionId = await client.start(folder("cwd"))
+  const asked: Json[] = []
+  client.permission = (params) => {
+    asked.push(params)
+    return { outcome: { outcome: "selected", optionId: "allow_once" } }
+  }
+  await client.prompt(sessionId, "go")
+  const tool = (asked[0] as JsonObject)["toolCall"] as JsonObject
+  assert.deepEqual(tool["_meta"], { claudeCode: { toolName: "mcp__nessa-agents__read_transcript" } })
+  assert.deepEqual(tool["rawInput"], { limit: 5 })
   await client.stop()
 })
 
