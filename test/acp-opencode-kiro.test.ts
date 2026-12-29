@@ -19,8 +19,8 @@ function said(client: Client): string[] {
     .map((update) => String((update["content"] as JsonObject)["text"]))
 }
 
-test("mock-opencode wire handshake matches recordings/opencode-1.18.31.handshake.json", async () => {
-  const recorded = recording("opencode-1.18.31.handshake.json")
+test("mock-opencode wire handshake matches recordings/opencode-1.19.6.handshake.json", async () => {
+  const recorded = recording("opencode-1.19.6.handshake.json")
   const client = new Client("opencode", ["--assume-signed-in"], {})
   const init = (await client.call("initialize", { protocolVersion: 1, clientCapabilities: {} })) as JsonObject
   assert.deepEqual(init, recorded[0]?.["result"])
@@ -58,10 +58,10 @@ test("mock-opencode configures model and mode via session/set_config_option and 
   const afterModel = (await client.call("session/set_config_option", {
     sessionId,
     configId: "model",
-    value: "opencode/nemotron-3-ultra-free",
+    value: "opencode/nemotron-3.5-lightning-free",
   })) as JsonObject
   const modelOpt = (afterModel["configOptions"] as JsonObject[]).find((opt) => opt["id"] === "model")
-  assert.equal(modelOpt?.["currentValue"], "opencode/nemotron-3-ultra-free")
+  assert.equal(modelOpt?.["currentValue"], "opencode/nemotron-3.5-lightning-free")
 
   const afterMode = (await client.call("session/set_config_option", {
     sessionId,

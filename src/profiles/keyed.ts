@@ -16,7 +16,7 @@ import {
   resultOf,
 } from "./profile.js"
 
-const opencodeFrames = recording("opencode-1.18.31.handshake.json")
+const opencodeFrames = recording("opencode-1.19.6.handshake.json")
 const kiroFrames = recording("kiro-cli-3.8.0.handshake.json")
 
 function keyedInitialize(name: string, version: string): JsonObject {
@@ -37,7 +37,7 @@ const NO_LIMIT = { code: -32603, message: "Usage limit exceeded" }
 export const opencode: Profile = {
   agent: "opencode",
   command: "mock-opencode",
-  adapter: { name: "OpenCode", version: "1.18.31" },
+  adapter: { name: "OpenCode", version: "1.19.6" },
   mcpHandshake: mcpHandshake("opencode"),
   recorded: { initialize: true, sessionNew: true },
   account: null,

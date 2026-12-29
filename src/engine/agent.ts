@@ -682,9 +682,14 @@ export class MockAgent {
   }
 
   private modeIds(session: MockSession): string[] {
-    const modes = this.view(session)["modes"]
+    const view = this.view(session)
+    const modes = view["modes"]
     const available = typeof modes === "object" && modes !== null && !Array.isArray(modes) ? modes["availableModes"] : undefined
-    if (!Array.isArray(available)) return []
+    if (!Array.isArray(available)) {
+      const options = view["configOptions"]
+      const option = Array.isArray(options) ? options.find((each) => typeof each === "object" && each !== null && !Array.isArray(each) && each["id"] === "mode") : undefined
+      return typeof option === "object" && option !== null && !Array.isArray(option) ? choiceValues(option) : []
+    }
     return available.flatMap((mode) => (typeof mode === "object" && mode !== null && !Array.isArray(mode) && typeof mode["id"] === "string" ? [mode["id"]] : []))
   }
 
