@@ -89,7 +89,7 @@ Antigravity uses its Gemini API-key configuration.
 | --- | --- |
 | Claude | Claude Code 2.1.257 through claude-agent-acp 0.76.0 |
 | Codex | Codex 0.154.0 through codex-acp 1.12.0 |
-| OpenCode | opencode 1.18.31 |
+| OpenCode | opencode 1.19.6 |
 | Kiro | kiro-cli 3.8.0 |
 | Antigravity | agy 1.5.25 |
 
@@ -141,7 +141,7 @@ a persistent Gemini quota case that can take several minutes.
 | --- | --- | --- | --- |
 | `mock-claude` | `claude-agent-acp` 0.76.0 and `claude` | `auth status`, `auth login`, `auth logout` | `CLAUDE_CONFIG_DIR` (default `~/.claude`) |
 | `mock-codex` | `codex-acp` 1.12.0 and `codex` | `login`, `login status`, `logout` | `CODEX_HOME` (default `~/.codex`) |
-| `mock-opencode` | `opencode acp` 1.18.31 | none (API key) | none |
+| `mock-opencode` | `opencode acp` 1.19.6 | none (API key) | none |
 | `mock-kiro` | `kiro-cli acp` 3.8.0 | none (API key) | none |
 | `mock-quokka` | a plain ACP agent with no config options (Nessa's test-only agent) | none | `QUOKKA_HOME` (reported only) |
 | `mock-agy` | `agy acp` 1.5.25 (Antigravity) | `acp --login`; `-p "/usage" --output-format json` reads quota; ACP `logout` signs out | `HOME` (a mock file in `~/.antigravity-mock/`; the real login is a keychain item found through `HOME`) |

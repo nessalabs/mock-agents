@@ -34,7 +34,7 @@ test("--version answers the sidecar beside the launcher in the vendor's format, 
 })
 
 test("two launchers on two paths answer their own versions", () => {
-  assert.equal(versionOf(launcher("opencode", "1.18.31")), "1.18.31")
+  assert.equal(versionOf(launcher("opencode", "1.19.6")), "1.19.6")
   assert.equal(versionOf(launcher("opencode", "1.18.32")), "1.18.32")
 })
 
@@ -58,6 +58,6 @@ test("a direct agent's initialize names the sidecar's version, and without one t
   }
   const plain = new Client("opencode", ["--assume-signed-in"], {})
   const init = (await plain.call("initialize", { protocolVersion: 1, clientCapabilities: {} })) as JsonObject
-  assert.equal((init["agentInfo"] as JsonObject)["version"], "1.18.31")
+  assert.equal((init["agentInfo"] as JsonObject)["version"], "1.19.6")
   await plain.stop()
 })
